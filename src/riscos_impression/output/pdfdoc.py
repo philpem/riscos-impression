@@ -638,6 +638,7 @@ def _line_height_pt(style: Style) -> float:
 #: ZapfDingbats fall back to Helvetica's, which is close enough for the
 #: rare case either is actually used for a whole line's worth of text.
 _ASCENT_PER_MILLE = {"Helvetica": 718, "Times": 683, "Courier": 629}
+_DESCENT_PER_MILLE = {"Helvetica": 207, "Times": 217, "Courier": 157}
 
 
 def _ascent_pt(style: Style) -> float:
@@ -657,6 +658,18 @@ def _ascent_pt(style: Style) -> float:
         return size * extra_font.ascent / extra_font.units_per_em
     family = choose_standard_font(style).split("-")[0]
     return size * _ASCENT_PER_MILLE.get(family, _ASCENT_PER_MILLE["Helvetica"]) / 1000.0
+
+
+def _descent_pt(style: Style) -> float:
+    """Distance from the baseline to the bottom of the glyph descenders."""
+    size = (style.font_size or _DEFAULT_FONT_SIZE_16THS) / 16.0
+    extra_font = extra_fonts.find_font(
+        style.font_style_name, bool(style.bold), bool(style.italic)
+    )
+    if extra_font is not None:
+        return size * abs(extra_font.descent) / extra_font.units_per_em
+    family = choose_standard_font(style).split("-")[0]
+    return size * _DESCENT_PER_MILLE.get(family, _DESCENT_PER_MILLE["Helvetica"]) / 1000.0
 
 
 # ---------------------------------------------------------------------------
@@ -1199,29 +1212,41 @@ class PDFConverter(Converter):
             return name
         scale = 1000.0 / font.units_per_em
         compressed = zlib.compress(font.data, 9)
-        font_file_obj = self._writer.add(
-            _stream_obj(
-                compressed,
-                f"/Filter /FlateDecode /Length1 {len(font.data)} ",
+        is_cff = getattr(font, "is_cff", False)
+        if is_cff:
+            font_file_obj = self._writer.add(
+                _stream_obj(
+                    compressed,
+                    f"/Filter /FlateDecode /Length1 {len(font.data)} /Subtype /OpenType ",
+                )
             )
-        )
+        else:
+            font_file_obj = self._writer.add(
+                _stream_obj(
+                    compressed,
+                    f"/Filter /FlateDecode /Length1 {len(font.data)} ",
+                )
+            )
         bbox = " ".join(_fmt(value * scale) for value in font.bbox)
         cap_height = (font.cap_height if font.cap_height else font.ascent) * scale
+        font_file_key = "FontFile3" if is_cff else "FontFile2"
         descriptor_obj = self._writer.add(
             (
                 f"<< /Type /FontDescriptor /FontName /{name} /Flags {font.pdf_flags} "
                 f"/FontBBox [{bbox}] /ItalicAngle {_fmt(font.post_italic_angle)} "
                 f"/Ascent {_fmt(font.ascent * scale)} /Descent {_fmt(font.descent * scale)} "
-                f"/CapHeight {_fmt(cap_height)} /StemV 80 /FontFile2 {font_file_obj} 0 R >>"
+                f"/CapHeight {_fmt(cap_height)} /StemV 80 /{font_file_key} {font_file_obj} 0 R >>"
             ).encode("latin-1")
         )
         widths = " ".join(str(value) for value in font.widths_1000())
+        cid_subtype = "CIDFontType0" if is_cff else "CIDFontType2"
+        cid_to_gid = "" if is_cff else " /CIDToGIDMap /Identity"
         cid_font_obj = self._writer.add(
             (
-                f"<< /Type /Font /Subtype /CIDFontType2 /BaseFont /{name} "
+                f"<< /Type /Font /Subtype /{cid_subtype} /BaseFont /{name} "
                 f"/CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> "
-                f"/FontDescriptor {descriptor_obj} 0 R /DW 1000 /W [0 [{widths}]] "
-                f"/CIDToGIDMap /Identity >>"
+                f"/FontDescriptor {descriptor_obj} 0 R /DW 1000 /W [0 [{widths}]]"
+                f"{cid_to_gid} >>"
             ).encode("latin-1")
         )
         tounicode_obj = self._writer.add(_stream_obj(font.tounicode_cmap()))
@@ -3424,8 +3449,23 @@ class PDFConverter(Converter):
 
         if not lines:
             return
+        # Extend the clip bottom far enough for the descenders of the lowest
+        # placed line: a frame's height normally covers the line box, but the
+        # final line can legitimately have its baseline at the bottom edge with
+        # its descenders extending a few points further down.
+        clip_y0 = y0
+        for entry in lines:
+            if entry[0] == "embed" or not entry[0]:
+                continue
+            descent = max(
+                (_descent_pt(tok.style) for tok in entry[0] if tok.text or tok.kind == "word"),
+                default=0.0,
+            )
+            clip_y0 = min(clip_y0, entry[4] - descent)
         self._content.append("q\n")
-        self._content.append(f"{_fmt(x0)} {_fmt(y0)} {_fmt(x1 - x0)} {_fmt(y1 - y0)} re W n\n")
+        self._content.append(
+            f"{_fmt(x0)} {_fmt(clip_y0)} {_fmt(x1 - x0)} {_fmt(y1 - clip_y0)} re W n\n"
+        )
         for entry in lines:
             if entry[0] == "embed":
                 _, pict, ex0, ey0, ex1, ey1 = entry
@@ -3928,7 +3968,13 @@ class PDFConverter(Converter):
                 drop = _ascent_pt(para_style) if first_line_pending else line_height
                 line_top = y_cursor
                 line_bottom = y_cursor - drop
-                if line_bottom < cy0:
+                # A final line whose baseline sits at/just below the frame's
+                # bottom edge is still usable when its descenders remain within
+                # the frame's own descent allowance (and the page gap below).
+                # Impression stores/renders that last line rather than dropping
+                # it; rejecting it at the baseline edge clips a line whose
+                # ascenders are still inside the frame.
+                if line_bottom < cy0 - _descent_pt(para_style) - 0.5:
                     if not advance_container():
                         self.log.best_effort(
                             "story",

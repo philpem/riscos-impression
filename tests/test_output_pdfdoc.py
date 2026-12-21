@@ -3583,3 +3583,51 @@ def test_hsv_colour_hue_is_normalised_by_360_not_255():
     )
     r, g, b = _to_rgb(colour)
     assert (round(r * 255), round(g * 255), round(b * 255)) == (135, 56, 225)
+
+
+def test_final_overflow_line_is_placed_within_descender_allowance(tmp_path):
+    """A frame whose last baseline lands just below its bottom edge still
+    renders that line (with the clip extended for descenders) rather than
+    dropping nearly-complete text."""
+    from riscos_impression.output.pdfdoc import PDFConverter
+
+    body = _style(0, is_body_text=True, font_size=160)  # 10pt Helvetica
+    frame = _frame(x0=0, y0=0, x1=30000, y1=17500, dictionary_index=0)
+    page = PageGroup(
+        page=Page(x0=0, y0=0, x1=100000, y1=100000, bleed=0, master_page_name=""),
+        offset=1000,
+        records=(_frame_record(1008, frame),),
+    )
+    master = PageGroup(
+        page=Page(x0=0, y0=0, x1=100000, y1=100000, bleed=0, master_page_name=""),
+        offset=100,
+        records=(),
+    )
+    header = _header(mainpages2=900, masterpages1=50, contents2=100000)
+    chapter = Chapter(
+        section=_section(create_number=1, master_page_index=0),
+        offset=900,
+        master_page_1=master,
+        master_page_2=None,
+        pages=(page,),
+    )
+    document = _document(
+        chapters=[chapter], master_pages=[master], styles=[body], header=header
+    )
+    document.dictionary.append(
+        DictionaryEntry(index=0, type=DictionaryEntryType.TEXT, id=0, types=0)
+    )
+    story = Story(
+        frame_chain=(),
+        paragraphs=(Paragraph(items=(Run(text="hello world", style_slots=()),)),),
+    )
+    document.story = lambda entry: story  # noqa: ARG005 - test stub
+
+    converter = PDFConverter(document)
+    out = tmp_path / "out.pdf"
+    converter.convert(out)
+    content = out.read_bytes().decode("latin-1")
+
+    assert "(hello) Tj" in content
+    assert "(world) Tj" in content
+    assert not any("overflowed" in e.message for e in converter.log.entries)

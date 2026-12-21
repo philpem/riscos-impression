@@ -206,3 +206,34 @@ def test_missing_fonts_are_logged_once_and_available_fonts_are_not(tmp_path, mon
     assert sum("Missing.One" in message for message in font_messages) == 1
     assert sum("Missing.Two" in message for message in font_messages) == 1
     assert not any("Test.Sans" in message for message in font_messages)
+
+
+def test_font_mapping_json_candidates_override_names_and_handle_missing(tmp_path, monkeypatch):
+    fonts_dir = tmp_path / "fonts"
+    (fonts_dir / "sub").mkdir(parents=True)
+    (fonts_dir / "sub" / "backup-font.ttf").write_bytes(_build_minimal_ttf())
+    (fonts_dir / "font-mapping.json").write_text(
+        '{"Plantin.Light": ["missing-first.ttf", "sub/backup-font.ttf"], '
+        '"Freestyle.Script": "sub/backup-font.ttf"}',
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("RISCOS_IMPRESSION_FONT_DIR", str(fonts_dir))
+
+    mapped = extra_fonts.find_font("Plantin.Light")
+    assert mapped is not None
+    assert mapped.path.name == "backup-font.ttf"
+    substituted = extra_fonts.find_font("Freestyle.Script")
+    assert substituted is mapped
+    # Auto-detected internal aliases still work for unmapped names.
+    assert extra_fonts.find_font("Test.Sans") is mapped
+
+
+def test_otf_extension_is_scanned_and_nbsp_uses_space_glyph(tmp_path, monkeypatch):
+    (tmp_path / "TestSans.otf").write_bytes(_build_minimal_ttf())
+    monkeypatch.setenv("RISCOS_IMPRESSION_FONT_DIR", str(tmp_path))
+
+    font = extra_fonts.find_font("Test.Sans")
+    assert font is not None
+    # Minimal test cmap maps 0x20 -> glyph 1.
+    assert font.glyph_id("\u00a0") == 1
+    assert font.pdf_text("\u00a0A") == "<00010022>"

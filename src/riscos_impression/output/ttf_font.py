@@ -50,6 +50,10 @@ class TrueTypeFont:
         self.path = path
         self.data = data
         self.tables = self._read_tables(data)
+        # OpenType fonts with CFF outlines (the RISC OS free font set is
+        # distributed as OTF) have the same metric tables but need different
+        # PDF font-program handling than glyf-based TrueType.
+        self.is_cff = "CFF " in self.tables or "CFF2" in self.tables
         head = self._table("head")
         hhea = self._table("hhea")
         maxp = self._table("maxp")
@@ -241,14 +245,19 @@ class TrueTypeFont:
                 return _s16(self.data, offset + 88)
         return None
 
-    def width_per_mille(self, char: str) -> Optional[float]:
+    def glyph_id(self, char: str) -> Optional[int]:
         glyph = self.cmap.get(ord(char))
+        if glyph is None and char == "\u00a0":
+            # Mapping files often lack an explicit NBSP; use the ordinary
+            # space glyph rather than rendering a fallback question mark.
+            glyph = self.cmap.get(0x20)
+        return glyph
+
+    def width_per_mille(self, char: str) -> Optional[float]:
+        glyph = self.glyph_id(char)
         if glyph is None:
             return None
         return self.advances[glyph] * 1000.0 / self.units_per_em
-
-    def glyph_id(self, char: str) -> Optional[int]:
-        return self.cmap.get(ord(char))
 
     @property
     def pdf_name(self) -> str:
@@ -279,7 +288,7 @@ class TrueTypeFont:
         codes = []
         fallback = self.cmap.get(ord("?"), 0)
         for char in text:
-            glyph = self.cmap.get(ord(char))
+            glyph = self.glyph_id(char)
             if glyph is None:
                 glyph = fallback
             codes.append(f"{glyph:04X}")

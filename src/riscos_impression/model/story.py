@@ -124,6 +124,11 @@ ParagraphItem = Union[
 @dataclass(frozen=True)
 class Paragraph:
     items: tuple[ParagraphItem, ...]
+    #: True when a legacy frame's last text line was not marked trailing,
+    #: meaning the paragraph continues in the next frame/column/page.  The
+    #: final line in this frame is then still a justified line rather than
+    #: a paragraph-ending line, and a trailing soft hyphen is visible.
+    continues: bool = False
 
 
 @dataclass(frozen=True)

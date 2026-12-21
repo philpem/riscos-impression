@@ -1201,6 +1201,30 @@ def test_negative_right_indent_is_an_inset_from_the_frames_own_right_edge(tmp_pa
     assert not converter.log.has_errors()
 
 
+def test_continuing_paragraph_final_line_is_marked_justified():
+    from riscos_impression.output.pdfdoc import PDFConverter
+
+    body = _style(0, is_body_text=True, font_size=160, alignment=3)
+    document = _document(styles=[body])
+    converter = PDFConverter(document)
+    converter.begin_document()
+    chapter = Chapter(section=_section(), offset=0, master_page_1=None, master_page_2=None, pages=())
+
+    for continues, expected in ((True, True), (False, False)):
+        paragraph = Paragraph(
+            items=(Run(text="short final line", style_slots=()),),
+            continues=continues,
+        )
+        assignments = converter._flow_paragraphs_into_containers(
+            (paragraph,),
+            0,
+            [(1, 2, 0.0, 0.0, 100.0, 100.0)],
+            chapter,
+            {1: []},
+        )
+        assert assignments[1][0][5] is expected
+
+
 def test_paragraph_tokens_leading_mark_uses_the_paragraphs_own_style():
     # Regression test: a real document's own numbered contents list
     # (PCI_Spec) starts each paragraph with a TabMark, before any Run,

@@ -223,3 +223,31 @@ def test_legacy_horizontal_space_control_preserves_explicit_advance():
     tabs = [item for item in items if isinstance(item, TabMark)]
     assert [tab.space for tab in tabs] == [95000, -2500]
     assert [item.text for item in items if isinstance(item, Run)] == ["A", "B", "C"]
+
+
+def test_legacy_open_paragraph_marks_continuation_and_visible_hyphen():
+    setup_body = struct.pack("<IIII", 0, 0, 0, 0)
+    line_body = bytes(16) + b"The client appli\x14-" + b"\x00\x00"
+    data = (
+        _legacy_content_block(0x02, setup_body, next_type=0x05)
+        + _legacy_content_block(0x05, line_body, next_type=0x01)
+        + _legacy_content_block(0x01, b"", next_type=0)
+    )
+    story = parse_legacy_story(data, 0)
+    paragraph = story.paragraphs[-1]
+    assert paragraph.continues is True
+    run = next(item for item in paragraph.items if isinstance(item, Run))
+    assert run.text == "The client appli-"
+    assert not run.text.endswith("\u00ad")
+
+
+def test_legacy_trailing_paragraph_is_not_marked_continued():
+    setup_body = struct.pack("<IIII", 0, 0, 0, 0)
+    line_body = bytes(16) + b"Complete paragraph\r\x00\x00"
+    data = (
+        _legacy_content_block(0x02, setup_body, next_type=0x05)
+        + _legacy_content_block(0x25, line_body, next_type=0x01)
+        + _legacy_content_block(0x01, b"", next_type=0)
+    )
+    story = parse_legacy_story(data, 0)
+    assert story.paragraphs[-1].continues is False

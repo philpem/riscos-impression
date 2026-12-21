@@ -482,10 +482,20 @@ class _LegacyStoryBuilder:
             )
             self.text_buffer = []
 
-    def finish_paragraph(self) -> None:
+    def finish_paragraph(self, *, continues: bool = False) -> None:
         self.flush_text()
+        if continues and self.current_items:
+            last = self.current_items[-1]
+            if isinstance(last, Run) and last.text.endswith("\u00ad"):
+                # A soft hyphen at a frame boundary marks a word carried into
+                # the next frame/column; the break is visible in the output.
+                self.current_items[-1] = Run(
+                    text=last.text[:-1] + "-", style_slots=last.style_slots
+                )
         if self.current_items:
-            self.paragraphs.append(Paragraph(items=tuple(self.current_items)))
+            self.paragraphs.append(
+                Paragraph(items=tuple(self.current_items), continues=continues)
+            )
         self.current_items = []
         self.soft_hyphen_at_end = False
 
@@ -501,8 +511,8 @@ class _LegacyStoryBuilder:
             if not (self.text_buffer and self.text_buffer[-1].endswith(" ")):
                 self.text_buffer.append(" ")
 
-    def finish(self) -> Story:
-        self.finish_paragraph()
+    def finish(self, *, continues: bool = False) -> Story:
+        self.finish_paragraph(continues=continues)
         return Story(frame_chain=(), paragraphs=tuple(self.paragraphs))
 
 
@@ -666,6 +676,8 @@ def parse_legacy_story(data: bytes, start_offset: int) -> Story:
 
     pos = seek_block(start_offset)
     seen_setup = False
+    last_line_trailing = True
+    saw_line = False
     while pos + 4 <= len(data):
         start = pos
         header = binary.u32(data, pos)
@@ -715,6 +727,8 @@ def parse_legacy_story(data: bytes, start_offset: int) -> Story:
             # paragraph-start boundary; paragraphs are ended by the 0x20
             # flag and the line's own CR controls.)
             trailing = bool(block_type & 0x20)
+            saw_line = True
+            last_line_trailing = trailing
             if len(body) >= 16:
                 # The first 16 bytes are line geometry (unused for plain-text
                 # extraction); the actual inline-coded text follows.
@@ -725,4 +739,4 @@ def parse_legacy_story(data: bytes, start_offset: int) -> Story:
                 builder.add_space_between_lines()
             continue
         # Unknown block types are skipped; the next block is examined.
-    return builder.finish()
+    return builder.finish(continues=saw_line and not last_line_trailing)

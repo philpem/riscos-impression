@@ -3972,7 +3972,15 @@ class PDFConverter(Converter):
                 first_line_pending = False
                 container_floor[key] = min(container_floor.get(key, y_cursor), y_cursor)
                 assignments[key].append(
-                    (line, line_start, cx0, right_edge, y_cursor, bool(tokens), para_style.alignment)
+                    (
+                        line,
+                        line_start,
+                        cx0,
+                        right_edge,
+                        y_cursor,
+                        bool(tokens) or paragraph.continues,
+                        para_style.alignment,
+                    )
                 )
                 is_first_line = False
 

@@ -3746,20 +3746,13 @@ class PDFConverter(Converter):
             is_first_line = True
             placed_any_line = False
 
-            # space_before (DDL "spaceabove") was never applied anywhere
-            # in this converter -- confirmed against a real document
-            # (Telegraph from the local moreexamples/ corpus, alongside
-            # its "Main Heading" style's own leading bug above): its
-            # heading style sets spaceabove 20pt, but the gap between
-            # the preceding paragraph and the heading was missing
-            # entirely in the PDF. Skipped at the very top of a
-            # container (first_line_pending here means "nothing placed
-            # in this container yet", whether it's the very first one or
-            # one just advanced into) -- there's no preceding paragraph
-            # in this container to space away from, matching how
-            # ordinary DTP layout suppresses space-before at the top of
-            # a column/frame.
-            if not first_line_pending and para_style.space_before:
+            # space_before (DDL "spaceabove") is part of the paragraph's
+            # own leading/box geometry, not just inter-paragraph
+            # spacing: legacy documents lay the first line of a boxed
+            # heading down by its style's space_before (confirmed from
+            # the stored line geometry), so apply it at the top of a
+            # container too.
+            if para_style.space_before:
                 y_cursor -= para_style.space_before / UNIT
 
             while tokens or not placed_any_line:

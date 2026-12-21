@@ -1583,15 +1583,10 @@ def test_forced_page_break_advances_to_the_next_container_leaving_the_skipped_on
     assert "Third" in text_in(3)
 
 
-def test_space_before_adds_a_gap_before_a_paragraph_but_not_at_a_containers_top():
-    """Regression test: a real document (Telegraph from the local
-    moreexamples/ corpus) has a heading style with spaceabove 20pt, but
-    space_before was never consumed anywhere in this converter -- the
-    gap between the preceding paragraph and the heading was simply
-    missing from the PDF. Applied between paragraphs (added on top of
-    the normal line-to-line gap, same as space_after already is), but
-    suppressed for a paragraph that starts fresh at a container's own
-    top (no preceding paragraph in that container to space away from)."""
+def test_space_before_adds_a_gap_before_a_paragraph():
+    """space_before (DDL spaceabove) is applied before paragraphs,
+    including the first paragraph in a container; the body style in
+    this case has no space_before, so its first line is unaffected."""
     from riscos_impression.output.pdfdoc import PDFConverter, _ascent_pt, _line_height_pt
 
     body = _style(0, is_body_text=True, font_size=160)  # 10pt, no space_before
@@ -1614,7 +1609,7 @@ def test_space_before_adds_a_gap_before_a_paragraph_but_not_at_a_containers_top(
     expected_first_y = 300.0 - _ascent_pt(resolved_body)
     expected_second_y = first_y - 20.0 - _line_height_pt(resolved_heading)
 
-    assert first_y == expected_first_y  # unaffected: fresh container, no space_before applied
+    assert first_y == expected_first_y  # body style has no space_before
     assert second_y == expected_second_y
 
 

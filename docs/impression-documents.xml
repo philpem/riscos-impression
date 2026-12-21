@@ -274,11 +274,15 @@ from the start of this header (offset 0).
 The first three words identify and version the document; the TransIMP
 converter (and this description) covers the later v28+ layout and treats
 version words below 28 as "too old a version of Impression" to convert
-reliably.  Impression II and Impression Junior directory-mode documents
-(versions 20 and 22) use a compact header without the colour, numbering
-or dictionary offset fields described below, plus page/content block
-streams instead of object-record and ilinestr streams; `riscos-impression`
-decodes those separately in its legacy loader.
+reliably.  Legacy directory-mode documents from Impression (version 14),
+Impression II (versions 20 and 21) and Impression Junior (version 22) use a
+compact header without the colour, numbering or dictionary offset fields
+described below, plus page/content block streams instead of object-record
+and ilinestr streams; `riscos-impression` decodes those separately in its
+legacy loader.  Version 14 has a shorter header and style record header
+(48 rather than 56 bytes, with a shorter style-offset table), and its
+picture frame's scale/shift extension sits 24 bytes earlier with no
+rotation word.
 </p>
 <p>
 <offset-table head-number="Offset" head-name="Name" head-data-size="Size" head-value="Contents">
@@ -1281,7 +1285,7 @@ concatenation of chunks, each prefixed by an eight-byte header:
 </p>
 <p>
 <offset-table head-number="Offset" head-name="Name" head-data-size="Size" head-value="Contents">
-<offset number="0" name="len" data-size="4">Total length of this chunk, in bytes, including this eight-byte header.</offset>
+<offset number="0" name="len" data-size="4">Total length of this chunk, in bytes, including this eight-byte header.  Some real documents have non-zero bits in the top byte of this word (for example 0x4000476c for a chunk 18284 bytes long); readers should use the low 24 bits as a fallback when the full word does not fit the file.</offset>
 <offset number="4" name="id" data-size="4">Chunk identifier, matched against a DCTEXT dictionary entry's id field.</offset>
 </offset-table>
 </p>

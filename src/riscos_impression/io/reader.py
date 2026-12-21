@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from riscos_impression.io.legacy import is_legacy_document, load_legacy_document
 from riscos_impression.io.source import DocumentSource
 from riscos_impression.model.colours import parse_colour_table
 from riscos_impression.model.dictionary import parse_dictionary, parse_master_dictionary
@@ -22,6 +23,8 @@ def load_document(path: str | Path) -> ImpressionDocument:
     file, or a directory in directory mode)."""
     source = DocumentSource.open(path)
     data = source.docdata
+    if is_legacy_document(data):
+        return load_legacy_document(source, data)
     header = FileHeader.from_bytes(data)
 
     colours = parse_colour_table(data, header.colour1, header.tints)

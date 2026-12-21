@@ -219,7 +219,9 @@ def _parse_style_header(data: bytes, offset: int) -> dict:
     )
 
 
-def _decode_style_body(data: bytes, offset: int, index: int, is_body_text: bool) -> Style:
+def _decode_style_body(
+    data: bytes, offset: int, index: int, is_body_text: bool, version: int = 28
+) -> Style:
     header = _parse_style_header(data, offset)
     flags1 = header["flags1"]
     flags2 = header["flags2"]
@@ -315,7 +317,8 @@ def _decode_style_body(data: bytes, offset: int, index: int, is_body_text: bool)
     for bit, name in ((18, "xxx218"), (19, "xxx219"), (20, "xxx220")):
         if present2(bit):
             unknown[name] = cursor.word()
-    if present2(21):
+    has_font_name_flag2 = present2(21)
+    if has_font_name_flag2:
         cursor.word()  # fontname1: placeholder, superseded by the 40-byte name string
     tracking = cursor.sword() if present2(22) else None
     if present2(23):
@@ -343,8 +346,12 @@ def _decode_style_body(data: bytes, offset: int, index: int, is_body_text: bool)
             tab_stops.append(TabStop(kind=word & 0xFF, position=(word >> 8) & 0xFFFFFF))
 
     # --- Font style name -------------------------------------------------
+    # Impression 1.x (version 20) gates the name string on flags1 bit 7
+    # while still using flags2 bit 21 only for the placeholder word; later
+    # versions gate both on flags2 bit 21.
+    font_name_present = present1(7) if version == 20 else present2(21)
     font_style_name = None
-    if present2(21):
+    if font_name_present:
         font_style_name = binary.cstring(cursor.data, cursor.pos, 40)
         cursor.pos += 40
 
@@ -407,7 +414,9 @@ def _decode_style_body(data: bytes, offset: int, index: int, is_body_text: bool)
     )
 
 
-def parse_style_table(data: bytes, stylebase: int) -> list[Style]:
+def parse_style_table(
+    data: bytes, stylebase: int, *, version: int = 28
+) -> list[Style]:
     """Decode the style table: a 255-entry array of 4-byte offsets
     (relative to stylebase) at stylebase, each either zero (slot unused)
     or pointing to a stylestr record. Slot 0 is the body-text style."""
@@ -418,7 +427,11 @@ def parse_style_table(data: bytes, stylebase: int) -> list[Style]:
             continue
         styles.append(
             _decode_style_body(
-                data, stylebase + entry_offset, index=slot, is_body_text=(slot == 0)
+                data,
+                stylebase + entry_offset,
+                index=slot,
+                is_body_text=(slot == 0),
+                version=version,
             )
         )
     return styles

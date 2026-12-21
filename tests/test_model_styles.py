@@ -170,3 +170,28 @@ def test_effect_style_never_resolves_a_background_colour():
     (style,) = parse_style_table(build_style_table({1: record}), stylebase=0)
     assert style.is_effect is True
     assert style.background_colour([]) is None
+
+
+def test_version_20_font_name_is_gated_by_flags1_bit7():
+    """Impression 1.x (v20) gates the font-name string on flags1 bit 7
+    rather than flags2 bit 21 (which only gates the placeholder word in
+    the fixed field run).  Build that legacy record shape by hand: the
+    selector byte is present, the placeholder word is not, and the 40-byte
+    name follows after the (empty) four-byte fields."""
+    record = build_style_record(
+        flags1=1 << 7,
+        name="Named",
+        values={"font_name_selector0": 0},
+    )
+    name = b"Homerton.Medium"
+    record += name + bytes(40 - len(name))
+    table = build_style_table({1: record})
+
+    (legacy_style,) = parse_style_table(table, stylebase=0, version=20)
+    assert legacy_style.name == "Named"
+    assert legacy_style.font_style_name == "Homerton.Medium"
+
+    # The same record is not interpreted as carrying a v28-style font
+    # name (there is no flags2 bit 21 placeholder/name pair in it).
+    (modern_style,) = parse_style_table(table, stylebase=0, version=28)
+    assert modern_style.font_style_name is None

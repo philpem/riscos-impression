@@ -78,6 +78,7 @@ class MarkdownConverter(Converter):
         super().__init__(document, log=log, strict=strict)
 
     def convert(self, output_path: Path) -> None:
+        self.log_missing_fonts()
         self._chapter_number = 0
         self._rendered_dictionary_indices: set[int] = set()
         self._dictionary_by_index = {entry.index: entry for entry in self.document.dictionary}

@@ -14,11 +14,13 @@ from typing import Optional
 
 from riscos_impression.log import ConversionLog
 from riscos_impression.model.colours import Colour
+from riscos_impression.model.dictionary import DictionaryEntryType
 from riscos_impression.model.document import ImpressionDocument
 from riscos_impression.model.document_tree import Chapter, PageGroup, find_master_frame
 from riscos_impression.model.frames import Frame, ObjectRecord, Page
 from riscos_impression.model.story import Story
 from riscos_impression.model.styles import Style
+from riscos_impression.output import extra_fonts
 
 
 def build_offset_index(page_groups: Sequence[PageGroup]) -> dict[int, ObjectRecord]:
@@ -228,9 +230,56 @@ class Converter:
                 )
         return records
 
+    # -- Missing-font warnings ---------------------------------------------
+
+    def log_missing_fonts(self) -> None:
+        """Log one best-effort warning for each text font used by the
+        document but not available from ``RISCOS_IMPRESSION_FONT_DIR`` or
+        as an exact standard PDF base font.  Multiple runs/pages using the
+        same missing face produce a single warning."""
+        if getattr(self, "_missing_fonts_logged", False):
+            return
+        self._missing_fonts_logged = True
+
+        standard_names = {
+            name.lower()
+            for name in (
+                "Helvetica", "Helvetica-Bold", "Helvetica-Oblique",
+                "Helvetica-BoldOblique", "Times-Roman", "Times-Bold",
+                "Times-Italic", "Times-BoldItalic", "Courier",
+                "Courier-Bold", "Courier-Oblique", "Courier-BoldOblique",
+                "Symbol", "ZapfDingbats",
+            )
+        }
+        missing: dict[str, None] = {}
+        for entry in self.document.dictionary:
+            if entry.type is not DictionaryEntryType.TEXT:
+                continue
+            try:
+                story = self.document.story(entry)
+            except Exception:  # noqa: BLE001 - unreadable story is reported elsewhere
+                continue
+            for paragraph in story.paragraphs:
+                for item in paragraph.items:
+                    slots = getattr(item, "style_slots", None)
+                    if slots is None:
+                        continue
+                    style = self.resolve_style(slots)
+                    name = style.font_style_name
+                    if not name or name.lower() in standard_names:
+                        continue
+                    if extra_fonts.find_font(name, bool(style.bold), bool(style.italic)) is not None:
+                        continue
+                    missing.setdefault(name)
+        for name in missing:
+            self.log.best_effort(
+                "font", f"missing font '{name}'; using a substitute font"
+            )
+
     # -- Default chapter/page/frame walk -----------------------------------
 
     def convert(self, output_path: Path) -> None:
+        self.log_missing_fonts()
         self.begin_document()
         for chapter in self.document.chapters:
             self.begin_chapter(chapter)

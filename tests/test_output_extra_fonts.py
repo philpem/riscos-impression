@@ -144,3 +144,65 @@ def test_pdf_embeds_external_font_and_uses_its_widths(tmp_path, monkeypatch):
     assert b"/BaseFont /TestSans" in data
     assert b"/FontFile2" in data
     assert b"<00220023> Tj" in data  # cmap glyph ids for A and B
+
+
+def test_missing_fonts_are_logged_once_and_available_fonts_are_not(tmp_path, monkeypatch):
+    from riscos_impression.model.story import Run
+
+    (tmp_path / "TestSans.ttf").write_bytes(_build_minimal_ttf())
+    monkeypatch.setenv("RISCOS_IMPRESSION_FONT_DIR", str(tmp_path))
+
+    body = _style(0, is_body_text=True, font_size=160, font_style_name="Test.Sans")
+    missing_one = _style(1, font_size=160, font_style_name="Missing.One")
+    missing_two = _style(2, font_size=160, font_style_name="Missing.Two")
+    frame = _frame(dictionary_index=0, x0=0, y0=0, x1=100000, y1=100000)
+    page = PageGroup(
+        page=Page(x0=0, y0=0, x1=100000, y1=150000, bleed=0, master_page_name=""),
+        offset=1000,
+        records=(_frame_record(1008, frame),),
+    )
+    master = PageGroup(
+        page=Page(x0=0, y0=0, x1=100000, y1=150000, bleed=0, master_page_name=""),
+        offset=100,
+        records=(),
+    )
+    header = _header(mainpages2=900, masterpages1=50, contents2=100000)
+    chapter = Chapter(
+        section=_section(create_number=1, master_page_index=0),
+        offset=900,
+        master_page_1=master,
+        master_page_2=None,
+        pages=(page,),
+    )
+    document = _document(
+        chapters=[chapter],
+        master_pages=[master],
+        styles=[body, missing_one, missing_two],
+        header=header,
+    )
+    document.dictionary.append(
+        DictionaryEntry(index=0, type=DictionaryEntryType.TEXT, id=0, types=0)
+    )
+    story = Story(
+        frame_chain=(),
+        paragraphs=(
+            Paragraph(
+                items=(
+                    Run(text="Available ", style_slots=()),
+                    Run(text="One ", style_slots=(1,)),
+                    Run(text="Two ", style_slots=(2,)),
+                    Run(text="again ", style_slots=(1,)),
+                    Run(text="and again", style_slots=(2,)),
+                )
+            ),
+        ),
+    )
+    document.story = lambda entry: story  # noqa: ARG005 - test stub
+
+    converter = PDFConverter(document)
+    converter.convert(tmp_path / "out.pdf")
+    font_messages = [e.message for e in converter.log.entries if e.area == "font"]
+
+    assert sum("Missing.One" in message for message in font_messages) == 1
+    assert sum("Missing.Two" in message for message in font_messages) == 1
+    assert not any("Test.Sans" in message for message in font_messages)

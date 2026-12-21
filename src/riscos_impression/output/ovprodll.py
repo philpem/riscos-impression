@@ -636,6 +636,7 @@ class OvProDDLConverter(Converter):
     # -- Top level ---------------------------------------------------------
 
     def convert(self, output_path: Path) -> None:
+        self.log_missing_fonts()
         style_text = self._render_styles()
 
         chapter_text = []

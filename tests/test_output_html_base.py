@@ -335,10 +335,9 @@ def test_drawfile_svg_sprite_sub_object_is_a_placeholder_and_logs_best_effort():
 def test_drawfile_svg_sprite_sub_object_decodes_as_a_real_png_image():
     from unittest.mock import patch
 
-    # Real sprite decoding is riscos_sprites' own, separately-tested
-    # concern (see riscos-dumpsprites/tests/test_png.py) -- this test
-    # only exercises this project's own dispatch/embedding, given a
-    # successful decode already in hand.
+    # Real sprite decoding is tested in test_formats_sprite_png.py --
+    # this test only exercises this project's own dispatch/embedding,
+    # given a successful decode already in hand.
     draw = DrawFile.from_bytes(build_drawfile(build_sprite(bounds=(0, 0, 1000, 1000), body=b"x" * 44)))
     converter = _converter()
     fake_png = b"\x89PNG\r\n\x1a\nfake png bytes"

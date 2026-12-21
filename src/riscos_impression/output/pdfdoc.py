@@ -1929,8 +1929,7 @@ class PDFConverter(Converter):
             self._draw_placeholder(x0, y0, x1, y1, "Sprite")
             self.log.best_effort(
                 "picture",
-                "Sprite picture rendered as a placeholder box; the optional 'sprites' "
-                "extra (riscos_sprites) is not installed, or the sprite failed to decode",
+                "Sprite picture rendered as a placeholder box; the sprite failed to decode",
             )
             return
 
@@ -2265,8 +2264,7 @@ class PDFConverter(Converter):
                 self._draw_placeholder(x0, y0, x1, y1, "Sprite")
                 notes.append(
                     "a Sprite object embedded within a DrawFile picture is drawn as a "
-                    "placeholder box; the optional 'sprites' extra (riscos_sprites) is "
-                    "not installed, or the sprite failed to decode"
+                    "placeholder box; the sprite failed to decode"
                 )
         elif obj.type != OPTIONS_TYPE:  # DrawUnknown -- text area, transformed text/sprite, or unrecognised
             notes.append(
@@ -2464,7 +2462,7 @@ class PDFConverter(Converter):
             )
 
     def _draw_sprite_image(self, image, x0: float, y0: float, x1: float, y1: float) -> None:
-        """Embed a decoded sprite (a riscos_sprites.png.PngImage, from
+        """Embed a decoded sprite (a PngImage from
         sprite_area_to_png_image) as a PDF Image XObject built
         directly from its own decoded pixel/palette/colour-key data --
         not a re-parsed PNG file (see formats/sprite_png.py's own
@@ -2757,8 +2755,7 @@ class PDFConverter(Converter):
             self._draw_placeholder(x0, y0, x1, y1, "Sprite")
             notes.append(
                 "a sprite embedded within an ArtWorks picture is drawn as a "
-                "placeholder box; the optional 'sprites' extra (riscos_sprites) is "
-                "not installed, or the sprite failed to decode"
+                "placeholder box; the sprite failed to decode"
             )
 
     def _artworks_pdf_process_blend_group(self, group, style: dict, artwork, to_pt, scale: float, notes: list[str]) -> None:

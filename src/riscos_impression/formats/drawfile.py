@@ -6,7 +6,7 @@ elements), single-line text, JPEG images (see JPEG_TYPE -- the JPEG's
 own bytes are decoded standalone and complete, ready to embed directly;
 no pixel decompression is done here), Sprite objects (see DrawSprite --
 this module keeps only the object's own raw bytes; pixel decoding is a
-caller's own job via the optional riscos_sprites decoder, same as this
+caller's own job via the native sprite decoder, same as this
 project's own formats/sprite.py), groups, and tagged objects (recursing
 into both). Any other object type (text area, transformed text/sprite,
 or anything unrecognised) is captured only as a bounding box -- there
@@ -181,7 +181,7 @@ class DrawSprite:
     bytes, then image/mask data) -- confirmed empirically against a
     real file (corpus/TestDoc,bc5's own updated sprite-bearing
     picture): the body's own first word is a "next" size field
-    identical to formats/sprite.py's/riscos_sprites' own single-sprite
+    identical to formats/sprite.py's own single-sprite
     header layout, with none of a full multi-sprite SpriteArea file's
     own outer 12-byte area header (sprite_count/first_offset/
     free_offset) wrapped around it. A caller wanting real pixel data

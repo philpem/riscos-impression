@@ -592,8 +592,7 @@ class HTML5Converter(Converter):
             if png is not None:
                 return self._image_data_uri_img("png", png, width_pt, height_pt)
             self.log.best_effort(
-                "picture", "Sprite picture rendered as a placeholder box; the optional 'sprites' "
-                "extra (riscos_sprites) is not installed, or the sprite failed to decode"
+                "picture", "Sprite picture rendered as a placeholder box; the sprite failed to decode"
             )
             return self._placeholder_img("Sprite", width_pt, height_pt)
 
@@ -631,9 +630,9 @@ class HTML5Converter(Converter):
         )
 
     def _image_data_uri_img(self, image_format: str, image_bytes: bytes, width_pt: float, height_pt: float) -> str:
-        """A decoded raster image (currently only real Sprite pixel
-        data, via formats/sprite_png.py) embedded as a self-contained
-        `<img>` data: URI, sized to the picture frame's own box."""
+        """A decoded raster image (a Sprite picture, via
+        formats/sprite_png.py) embedded as a self-contained `<img>`
+        data: URI, sized to the picture frame's own box."""
         encoded = base64.b64encode(image_bytes).decode("ascii")
         return (
             f'<img src="data:image/{image_format};base64,{encoded}" alt="[picture]" '
@@ -833,10 +832,9 @@ class HTML5Converter(Converter):
         """A Sprite object's own body is a single native sprite record
         with no area wrapper of its own (see DrawSprite's own
         docstring) -- wrapped via wrap_single_sprite_as_area before
-        handing it to the same optional riscos_sprites conversion a
-        top-level Sprite picture uses. Falls back to the original
-        placeholder box (with the same label/note) when that isn't
-        installed or the sprite fails to decode."""
+        handing it to the same native sprite conversion a top-level
+        Sprite picture uses. Falls back to the original placeholder box
+        (with the same label/note) when the sprite fails to decode."""
         px0, py0 = to_svg(sprite.bounds.x0, sprite.bounds.y0)
         px1, py1 = to_svg(sprite.bounds.x1, sprite.bounds.y1)
         rx0, rx1 = sorted((px0, px1))
@@ -857,8 +855,7 @@ class HTML5Converter(Converter):
         )
         notes.append(
             "a Sprite object embedded within a DrawFile picture is drawn as a "
-            "placeholder box; the optional 'sprites' extra (riscos_sprites) is not "
-            "installed, or the sprite failed to decode"
+            "placeholder box; the sprite failed to decode"
         )
 
     def _drawfile_svg_path(self, path: DrawPath, to_svg, scale, parts: list[str]) -> None:

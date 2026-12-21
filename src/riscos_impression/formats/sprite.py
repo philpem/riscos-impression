@@ -11,14 +11,13 @@ This module has no ConversionLog dependency; a caller that renders a
 sprite as a placeholder box using only this stub is expected to log
 that itself.
 
-Real pixel decoding (to PNG) is a separate, optional concern -- the
-third-party riscos_sprites decoder (see the "sprites" extra in
-pyproject.toml) does that; this module stays a dependency-free stub so
-`SpriteArea.from_bytes` keeps working (as a cheap "is this recognisably
-a sprite area at all" check, used e.g. by html_base.py/pdfdoc.py to
-distinguish a Sprite picture from a corrupt DrawFile) even when that
-extra isn't installed. See wrap_single_sprite_as_area() below for the
-one piece of format knowledge a riscos_sprites caller needs from here.
+Real pixel decoding (to PNG) lives in formats/sprite_png.py, which uses
+no external decoder dependency.  This module stays a lightweight,
+dependency-free stub so `SpriteArea.from_bytes` keeps working as a cheap
+"is this recognisably a sprite area at all" check (used e.g. by
+html_base.py/pdfdoc.py to distinguish a Sprite picture from a corrupt
+DrawFile). See wrap_single_sprite_as_area() below for wrapping a bare
+single-sprite record into an area blob.
 """
 
 from __future__ import annotations
@@ -61,11 +60,9 @@ class SpriteArea:
         too short to hold one.
 
         On disk (a ,ff9 file, or a sprite-typed PICTURE dictionary
-        entry's own raw bytes -- confirmed against a real file,
-        riscos-dumpsprites' own test fixture sprites/manysprites,ff9:
-        offset 0 held 43, the file's own real sprite count), the area
-        header is 12 bytes: sprite_count, first_sprite_offset,
-        free_offset, with no leading word before them. The *in-memory*
+        entry's own raw bytes), the area header is 12 bytes:
+        sprite_count, first_sprite_offset, free_offset, with no leading
+        word before them. The *in-memory*
         control-block convention used e.g. by OS_SpriteOp instead has
         an extra 4-byte "size of area" word first, shifting every
         field along by 4 -- easy to conflate the two, and this method
@@ -105,10 +102,9 @@ def wrap_single_sprite_as_area(sprite_record: bytes) -> bytes:
 
     Needed because a DrawFile's own Sprite object body is exactly that
     bare kind of record (confirmed empirically -- see DrawSprite's own
-    docstring in formats/drawfile.py), but a full sprite-file decoder
-    like riscos_sprites.SpriteFile expects the wrapped, multi-sprite
-    area form every real ,ff9 file/Impression PICTURE dictionary entry
-    actually has. Reuses the same 12-byte header field meanings
+    docstring in formats/drawfile.py), while the native sprite decoder
+    expects the wrapped, multi-sprite area form every real ,ff9
+    file/Impression PICTURE dictionary entry actually has. Reuses the same 12-byte header field meanings
     SpriteArea.from_bytes documents (offsets stored 4 bytes larger
     than their own real file position)."""
     first_offset = AREA_HEADER_SIZE + 4

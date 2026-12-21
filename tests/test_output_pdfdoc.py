@@ -2476,11 +2476,10 @@ def test_drawfile_unparseable_jpeg_falls_back_to_a_placeholder_and_logs_best_eff
 
 
 class _FakePngImage:
-    """A minimal stand-in for riscos_sprites.png.PngImage -- real
-    sprite decoding is riscos_sprites' own, separately-tested concern
-    (see riscos-dumpsprites/tests/test_png.py); these tests exercise
-    only this project's own PDF-object-building logic in
-    _draw_sprite_image, given a decoded image already in hand."""
+    """A minimal stand-in for formats/sprite_png.PngImage -- real
+    sprite decoding is tested in test_formats_sprite_png.py; these
+    tests exercise only this project's own PDF-object-building logic
+    in _draw_sprite_image, given a decoded image already in hand."""
 
     def __init__(self, *, width, height, colour_type, bit_depth=8, palette=None,
                  rows=(), trns_palette=None, trns_colour=None):
@@ -2573,7 +2572,7 @@ def test_drawfile_sprite_object_with_real_alpha_gets_a_real_smask(tmp_path):
     assert not converter.log.has_errors()
 
 
-def test_drawfile_sprite_missing_extra_falls_back_to_a_placeholder_and_logs_best_effort(tmp_path):
+def test_drawfile_sprite_decode_failure_falls_back_to_a_placeholder_and_logs_best_effort(tmp_path):
     from unittest.mock import patch
 
     from riscos_impression.output.pdfdoc import PDFConverter
@@ -2589,7 +2588,7 @@ def test_drawfile_sprite_missing_extra_falls_back_to_a_placeholder_and_logs_best
         data = out.read_bytes()
 
     assert b"([Sprite])" in data
-    assert any("riscos_sprites" in e.message for e in converter.log.entries)
+    assert any("sprite failed to decode" in e.message for e in converter.log.entries)
 
 
 def test_drawfile_text_object_renders_using_the_font_tables_own_name(tmp_path):

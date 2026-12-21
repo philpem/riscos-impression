@@ -26,7 +26,9 @@ from riscos_impression.model.frames import (
     resolve_object_type,
 )
 from riscos_impression.model.story import (
+    ChapterNumberMark,
     EmbedMark,
+    HeadingNumberMark,
     PageNumberMark,
     Paragraph,
     Run,
@@ -461,6 +463,10 @@ class _LegacyStoryBuilder:
         self.current_items: list[object] = []
         self.text_buffer: list[str] = []
         self.style_stack: list[int] = []
+        #: True when the visual line just decoded ended at a discretionary
+        #: hyphen: the next line block continues the same word, so no
+        #: separating space should be inserted.
+        self.soft_hyphen_at_end = False
 
     @property
     def style_slots(self) -> tuple[int, ...]:
@@ -481,11 +487,16 @@ class _LegacyStoryBuilder:
         if self.current_items:
             self.paragraphs.append(Paragraph(items=tuple(self.current_items)))
         self.current_items = []
+        self.soft_hyphen_at_end = False
 
     def add_space_between_lines(self) -> None:
         # Legacy stories store each visual line as a separate block.  A
         # wrapped line has no trailing space of its own, so reinsert one
-        # when flattening consecutive lines back into a paragraph.
+        # when flattening consecutive lines back into a paragraph.  A line
+        # ending at a discretionary hyphen continues the same word instead.
+        if self.soft_hyphen_at_end:
+            self.soft_hyphen_at_end = False
+            return
         if self.current_items or self.text_buffer:
             if not (self.text_buffer and self.text_buffer[-1].endswith(" ")):
                 self.text_buffer.append(" ")
@@ -505,16 +516,19 @@ def _decode_legacy_text_line(
     """
     i = 0
     length = len(data)
+    soft_hyphen_at_end = False
     while i < length:
         byte = data[i]
         if byte == 0x0D:
             # CR is not a control code with arguments; it forces a paragraph
             # break directly (unlike 0x0E and friends).
             builder.finish_paragraph()
+            soft_hyphen_at_end = False
             i += 1
             continue
         if byte >= 0x20 or byte == 0x09:
             builder.text_buffer.append(encoding.decode_byte(byte))
+            soft_hyphen_at_end = False
             i += 1
             continue
         if byte == 0x00:
@@ -540,11 +554,27 @@ def _decode_legacy_text_line(
                         builder.style_stack.remove(style)
             continue
         if byte == 0x0B:
-            # Page-number directive; the following word selects the
-            # numbering style, which is not needed for plain-text runs.
-            i = _align_after_control(i) + 4
+            # Number/mark directive: the aligned word's low byte selects the
+            # kind.  Kind 3 is a discretionary hyphen embedded in a word (for
+            # example at a line-break point); kinds 1/2/4 are page, chapter
+            # and heading-number markers.
+            aligned = _align_after_control(i)
+            word = binary.u32(data, aligned) if aligned + 4 <= length else 0
+            i = aligned + 4
+            kind = word & 0xFF
+            if kind == 3:
+                soft_hyphen_at_end = True
+                continue
             builder.flush_text()
-            builder.current_items.append(PageNumberMark())
+            if kind == 1:
+                builder.current_items.append(PageNumberMark())
+            elif kind == 2:
+                builder.current_items.append(ChapterNumberMark())
+            elif kind == 4:
+                builder.current_items.append(
+                    HeadingNumberMark(tag=(word >> 8) & 0xFFFFFF)
+                )
+            soft_hyphen_at_end = False
             continue
         if byte == 0x12:
             # Horizontal-space/tab run: skip its zero-terminated word list
@@ -589,6 +619,8 @@ def _decode_legacy_text_line(
         # Other low control bytes are treated as single-byte opcodes with
         # no payload in this best-effort reader.
         i += 1
+    if soft_hyphen_at_end:
+        builder.soft_hyphen_at_end = True
 
 
 def parse_legacy_story(data: bytes, start_offset: int) -> Story:

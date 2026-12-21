@@ -580,7 +580,7 @@ def _line_height_pt(style: Style) -> float:
         # oversized line overflowed its frame -- see PLAN.md's Stage 9
         # addenda.
         percent = (style.line_spacing / 100.0) if style.line_spacing else 100
-        return size * 1.2 * (percent / 100.0)
+        return size * (percent / 100.0)
     return size * 1.2
 
 
@@ -3784,18 +3784,41 @@ class PDFConverter(Converter):
     ) -> None:
         if not tokens:
             return
-        line_width = sum(0.0 if t.kind == "tab" else _approx_width(t.text, t.style) for t in tokens)
-        available = max(0.0, right_edge - start_x)
+        tokens = list(tokens)
+        if alignment in (1, 2):
+            # A leading tab on a centred/right-aligned line is an editor
+            # artifact (seen on real legacy headings): alignment applies to
+            # the visible text, not to a tab jump before it.
+            while tokens and tokens[0].kind == "tab":
+                tokens.pop(0)
+            if not tokens:
+                return
+
+        def natural_end(start: float) -> float:
+            x = start
+            for idx, tok in enumerate(tokens):
+                if tok.kind == "tab":
+                    x = _tab_advance(
+                        x, tab_base_x, tok.style, right_edge, _segment_width(tokens[idx + 1 :])
+                    )
+                else:
+                    x += _approx_width(tok.text, tok.style)
+            return x
+
+        natural_end_x = natural_end(start_x)
         extra_space = 0.0
         space_count = sum(1 for t in tokens if t.kind == "space")
 
         origin_x = start_x
         if alignment == 3 and justify and space_count:  # justified, not the paragraph's last line
-            extra_space = max(0.0, (available - line_width) / space_count)
+            # Account for tab jumps when distributing the remaining width,
+            # or a tabbed line is pushed past the right frame edge (and
+            # clipped by its clip rectangle).
+            extra_space = max(0.0, (right_edge - natural_end_x) / space_count)
         elif alignment == 2:  # right (unconfirmed; see module docstring)
-            origin_x = start_x + max(0.0, available - line_width)
+            origin_x = start_x + max(0.0, right_edge - natural_end_x)
         elif alignment == 1:  # centre (unconfirmed; see module docstring)
-            origin_x = start_x + max(0.0, (available - line_width) / 2.0)
+            origin_x = start_x + max(0.0, (right_edge - natural_end_x) / 2.0)
 
         parts = ["BT\n"]
         current_font = None

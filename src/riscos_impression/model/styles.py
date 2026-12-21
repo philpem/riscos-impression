@@ -20,7 +20,7 @@ underline/strikeout trailing colour word is not.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Optional
 
 from riscos_impression import binary
@@ -431,6 +431,44 @@ def _decode_style_body(
     )
 
 
+def _fixed_leading_raw(millipoints: float) -> int:
+    """Encode an absolute leading value in the canonical fixed-leading form.
+
+    The top bit marks a fixed leading; the low 24 bits hold the value plus
+    0x10000, which Style.line_spacing subtracts back off again."""
+    return 0x80000000 | (int(round(millipoints)) + 0x10000)
+
+
+def _normalise_legacy_styles(styles: list[Style], version: int) -> list[Style]:
+    """Convert legacy line-spacing/right-indent encodings to the v28+ ones.
+
+    The directory-mode formats use two older leading conventions:
+    * v14 stores extra leading to add to the font size (millipoints);
+    * v20/v21/v22 store the absolute leading directly in millipoints.
+    The output converters expect the later fixed-leading bit convention.
+    v14 also uses 0xFFFFFF as an unset right-indent sentinel.
+    """
+    if version not in (14, 20, 21, 22):
+        return styles
+    body = next((style for style in styles if style.is_body_text), None)
+    body_font_size = body.font_size if body is not None and body.font_size else 160
+    normalised: list[Style] = []
+    for style in styles:
+        if version == 14 and style.right_indent_raw == 0x00FFFFFF:
+            style = replace(style, right_indent_raw=0)
+        raw = style.line_spacing_raw
+        if raw is not None:
+            if version == 14:
+                if not raw & 0x80000000:
+                    font_size = style.font_size if style.font_size else body_font_size
+                    total_millipoints = font_size * 62.5 + (raw & 0xFFFFFF)
+                    style = replace(style, line_spacing_raw=_fixed_leading_raw(total_millipoints))
+            elif not raw & 0x80000000:
+                style = replace(style, line_spacing_raw=_fixed_leading_raw(raw & 0xFFFFFF))
+        normalised.append(style)
+    return normalised
+
+
 def parse_style_table(
     data: bytes, stylebase: int, *, version: int = 28
 ) -> list[Style]:
@@ -460,4 +498,4 @@ def parse_style_table(
                 version=version,
             )
         )
-    return styles
+    return _normalise_legacy_styles(styles, version)

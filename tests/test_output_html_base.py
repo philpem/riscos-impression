@@ -135,6 +135,14 @@ def test_paragraph_css_properties_always_sets_a_line_height():
     assert props["line-height"] == "12.00pt"  # 10pt * 1.2 default
 
 
+def test_paragraph_css_properties_proportional_line_height_is_a_percentage_not_extra_leading():
+    # 12000 means 120% of the font size, i.e. 12pt for a 10pt style;
+    # it must not be multiplied by the 1.2 default a second time.
+    style = _style(1, is_body_text=True, font_size=160, line_spacing_raw=12000)
+    props = paragraph_css_properties(style)
+    assert props["line-height"] == "12.00pt"
+
+
 def test_paragraph_css_properties_fixed_line_height_smaller_than_the_font_falls_back_to_120_percent():
     # Regression test: mirrors pdfdoc.py's own fix for the same real
     # document (Telegraph from the local moreexamples/ corpus) -- a

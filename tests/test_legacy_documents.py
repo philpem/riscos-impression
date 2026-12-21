@@ -1,6 +1,6 @@
 """Tests for loading legacy (v14/v20/v21/v22) directory-mode Impression documents."""
 
-from pathlib import Path
+import struct
 
 import pytest
 
@@ -9,8 +9,9 @@ from riscos_impression.io.legacy import LegacyImpressionDocument
 from riscos_impression.io.reader import load_document
 from riscos_impression.model.dictionary import DictionaryEntryType
 from riscos_impression.model.frames import TextFrame
+from riscos_impression.model.legacy import parse_legacy_story
 from riscos_impression.model.story import Run
-from tests.fixtures.legacy_builders import write_legacy_document
+from tests.fixtures.legacy_builders import build_legacy_story_blocks, write_legacy_document
 
 
 @pytest.mark.parametrize("version", [14, 20, 21, 22])
@@ -85,3 +86,26 @@ def test_legacy_document_cli_convert(tmp_path, capsys, fmt, ext):
     assert out.stat().st_size > 0
     if fmt == "markdown":
         assert "Convert me." in out.read_text(encoding="utf-8")
+
+def _soft_hyphen_control(prefix: bytes) -> bytes:
+    # Control byte followed by padding to the next word boundary and a
+    # 4-byte kind word (3 = discretionary hyphen).
+    position = len(prefix)
+    aligned = (position + 4) & ~3
+    return prefix + b"\x0b" + bytes(aligned - position - 1) + struct.pack("<I", 3)
+
+
+def test_legacy_discretionary_hyphen_is_invisible_and_does_not_split_words():
+    mid_line = _soft_hyphen_control(b"under") + b"standing"
+    first_line = _soft_hyphen_control(b"Flop")
+    story = parse_legacy_story(
+        build_legacy_story_blocks([first_line, b"ticals", mid_line]),
+        0,
+    )
+    texts = [
+        "".join(item.text for item in paragraph.items if isinstance(item, Run))
+        for paragraph in story.paragraphs
+    ]
+    assert any("Flopticals" in text for text in texts)
+    assert any("understanding" in text for text in texts)
+    assert not any("21" in text or "23" in text for text in texts)

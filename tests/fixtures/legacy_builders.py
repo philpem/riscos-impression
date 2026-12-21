@@ -75,19 +75,35 @@ def _legacy_block(block_type: int, body: bytes, next_type: int = 0) -> bytes:
     return struct.pack("<I", start_word) + body + struct.pack("<I", end_word)
 
 
+def build_legacy_story_blocks(line_contents: "list[bytes] | bytes") -> bytes:
+    """Build a minimal legacy block chain from one or more line contents.
+
+    A ``bytes`` argument is treated as a single line, preserving the
+    original single-line helper behaviour.  Multiple lines become a
+    non-trailing block (continued wrapped line) followed by a trailing
+    block, mirroring how the format stores paragraphs over several blocks.
+    """
+    if isinstance(line_contents, (bytes, bytearray)):
+        line_contents = [bytes(line_contents)]
+    setup_body = struct.pack("<III", 0, 0, 0)
+    blocks = bytearray(_legacy_block(0x02, setup_body, next_type=0x05))
+    for index, text in enumerate(line_contents):
+        text_bytes = text + bytes((-len(text)) % 4)
+        # The first 16 bytes of a legacy text-line body hold line geometry;
+        # the zeroed placeholder is ignored by the text extraction parser.
+        line_body = bytes(16) + text_bytes
+        last = index == len(line_contents) - 1
+        block_type = 0x25 if last else 0x05
+        next_type = 0x01 if last else 0x05
+        blocks += _legacy_block(block_type, line_body, next_type=next_type)
+    blocks += _legacy_block(0x01, b"", next_type=0)
+    return bytes(blocks)
+
+
 def _legacy_story_blocks(text: bytes) -> bytes:
     """Build a minimal block chain: frame setup, one text line containing
     *text*, and an end-of-content marker."""
-    setup_body = struct.pack("<III", 0, 0, 0)
-    text_bytes = text + bytes((-len(text)) % 4)
-    # The first 16 bytes of a legacy text-line body hold line geometry;
-    # the zeroed placeholder is ignored by the text extraction parser.
-    line_body = bytes(16) + text_bytes
-    return (
-        _legacy_block(0x02, setup_body, next_type=0xA5)
-        + _legacy_block(0xA5, line_body, next_type=0x01)
-        + _legacy_block(0x01, b"", next_type=0)
-    )
+    return build_legacy_story_blocks(text)
 
 
 def build_legacy_document(
@@ -120,7 +136,10 @@ def build_legacy_document(
     stylebase = LEGACY_HEADER_SIZE
     style_end = stylebase + len(style_table)
 
-    payload = _legacy_story_blocks(story_text.encode("latin-1"))
+    story_bytes = (
+        story_text.encode("latin-1") if isinstance(story_text, str) else bytes(story_text)
+    )
+    payload = _legacy_story_blocks(story_bytes)
     chunk_id = 5
     text_file = struct.pack("<II", 8 + len(payload), chunk_id) + payload
 

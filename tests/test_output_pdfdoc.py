@@ -160,7 +160,7 @@ def test_line_height_proportional_value_is_percent_times_100():
     # 12pt style, which overflowed the very first line and silently
     # dropped the rest of the story. 12000 is percent x100, i.e. 120%.
     style = _style(1, is_body_text=True, font_size=192, line_spacing_raw=12000)  # 12pt, 120%
-    assert _line_height_pt(style) == 12.0 * 1.2 * 1.2
+    assert _line_height_pt(style) == 12.0 * 1.2
 
 
 def test_line_height_fixed_value_is_unaffected():
@@ -812,6 +812,64 @@ def test_render_line_applies_font_aspect_ratio_via_tz(tmp_path):
     assert "50 Tz" in content
     assert "100 Tz" in content
     assert content.index("50 Tz") < content.index("(Half)") < content.index("100 Tz") < content.index("(Normal)")
+
+
+def test_render_line_justified_tabbed_line_stays_within_right_edge():
+    # A justified line with a bullet tab jumped forward by the tab width,
+    # but justification used to compute line width without that jump and
+    # distributed the whole remainder across spaces, pushing the last
+    # word slightly past the frame's right edge (and clipping it).
+    from riscos_impression.output.pdfdoc import PDFConverter, _Token, _approx_width
+
+    document, _ = _document_with_one_text_frame()
+    converter = PDFConverter(document)
+    converter.begin_document()
+    converter._content = []
+
+    style = _style(
+        1, is_body_text=True, font_size=160,
+        tab_stops=(TabStop(kind=0, position=12000), TabStop(kind=0, position=30000)),
+    )
+    tokens = [
+        _Token("word", "•", style),
+        _Token("tab", "", style),
+        _Token("word", "alpha", style),
+        _Token("space", " ", style),
+        _Token("word", "beta", style),
+        _Token("space", " ", style),
+        _Token("word", "end", style),
+    ]
+    right_edge = 100.0
+    converter._render_line(
+        tokens, start_x=0.0, tab_base_x=0.0, right_edge=right_edge,
+        y=0.0, justify=True, alignment=3,
+    )
+    content = "".join(converter._content)
+    match = re.search(r"1 0 0 1 ([\d.]+) 0 Tm\n(?:.*\n)*?\(end\) Tj", content)
+    assert match is not None
+    end_x = float(match.group(1))
+    assert end_x + _approx_width("end", style) <= right_edge + 1e-6
+
+
+def test_render_line_centres_visible_text_ignoring_a_leading_tab():
+    from riscos_impression.output.pdfdoc import PDFConverter, _Token, _approx_width
+
+    document, _ = _document_with_one_text_frame()
+    converter = PDFConverter(document)
+    converter.begin_document()
+    converter._content = []
+
+    style = _style(1, is_body_text=True, font_size=160, alignment=1)
+    tokens = [_Token("tab", "", style), _Token("word", "Title", style)]
+    converter._render_line(
+        tokens, start_x=0.0, tab_base_x=0.0, right_edge=200.0,
+        y=0.0, justify=False, alignment=1,
+    )
+    content = "".join(converter._content)
+    match = re.search(r"1 0 0 1 ([\d.]+) 0 Tm\n(?:.*\n)*?\(Title\) Tj", content)
+    assert match is not None
+    expected = (200.0 - _approx_width("Title", style)) / 2.0
+    assert float(match.group(1)) == pytest.approx(expected)
 
 
 def test_approx_width_scales_with_font_aspect_ratio():

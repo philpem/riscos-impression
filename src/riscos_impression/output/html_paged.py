@@ -684,6 +684,11 @@ class PagedHTMLConverter(HTML5Converter):
         suppresses the CSS properties that only make sense at a
         paragraph's true start (first-line indent, space-above), since
         a slice continuing in a later frame isn't a new paragraph."""
+        if para_style.alignment in (1, 2):
+            # Ignore an editor-inserted leading tab when aligning the
+            # visible text (matching pdfdoc.py's renderer).
+            while items and isinstance(items[0], TabMark):
+                items = items[1:]
         props = paragraph_css_properties(para_style, max_width_pt=content_width_pt)
         if is_continuation:
             props.pop("text-indent", None)

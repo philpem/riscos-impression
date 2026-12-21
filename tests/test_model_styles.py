@@ -1,3 +1,5 @@
+import pytest
+
 from riscos_impression.model.colours import ColourModel
 from riscos_impression.model.styles import parse_style_table
 from tests.fixtures.builders import build_style_record, build_style_table
@@ -195,3 +197,49 @@ def test_version_20_font_name_is_gated_by_flags1_bit7():
     # name (there is no flags2 bit 21 placeholder/name pair in it).
     (modern_style,) = parse_style_table(table, stylebase=0, version=28)
     assert modern_style.font_style_name is None
+
+def _to_v14_record(record: bytes) -> bytes:
+    # v14's fixed style header omits two unknown words at +12/+16,
+    # shortening the header from 56 to 48 bytes.
+    return record[0:12] + record[20:56] + record[56:]
+
+
+def test_v14_line_spacing_is_additive_millipoints_and_right_indent_sentinel_is_unset():
+    record = build_style_record(
+        is_body_text=True,
+        name="BodyText",
+        flags2=(1 << 1) | (1 << 5),
+        values={"line_spacing_raw": 2000, "right_indent_raw": 0x00FFFFFF, "font_size": 160},
+    )
+    table = build_style_table({0: _to_v14_record(record)})
+    (style,) = parse_style_table(table, stylebase=0, version=14)
+
+    # 10pt font + 2pt extra leading = 12pt, stored canonically as fixed.
+    assert style.line_spacing_is_fixed is True
+    assert style.line_spacing == 12000
+    assert style.right_indent_raw == 0
+    assert style.right_indent == 0
+
+
+def test_v14_line_spacing_uses_the_styles_own_font_size():
+    record = build_style_record(
+        is_body_text=True,
+        flags2=1 << 5,
+        values={"line_spacing_raw": 2000, "font_size": 192},
+    )
+    table = build_style_table({0: _to_v14_record(record)})
+    (style,) = parse_style_table(table, stylebase=0, version=14)
+    assert style.line_spacing == 14000  # 12pt + 2pt
+
+
+@pytest.mark.parametrize("version", [20, 21, 22])
+def test_v20_to_v22_absolute_leading_in_millipoints_becomes_fixed(version):
+    record = build_style_record(
+        is_body_text=True,
+        flags2=1 << 5,
+        values={"line_spacing_raw": 15000, "font_size": 200},
+    )
+    table = build_style_table({0: record})
+    (style,) = parse_style_table(table, stylebase=0, version=version)
+    assert style.line_spacing_is_fixed is True
+    assert style.line_spacing == 15000

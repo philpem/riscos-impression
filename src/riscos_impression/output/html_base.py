@@ -444,7 +444,7 @@ def paragraph_line_height_pt(style: Style) -> float:
         if style.line_spacing_is_fixed:
             return max(abs(style.line_spacing) / UNIT, size * 1.2)
         percent = (style.line_spacing / 100.0) if style.line_spacing else 100
-        return size * 1.2 * (percent / 100.0)
+        return size * (percent / 100.0)
     return size * 1.2
 
 

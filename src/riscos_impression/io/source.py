@@ -17,6 +17,45 @@ DOCDATA_NAME = "!DocData"
 TEXT_CHUNK_HEADER_SIZE = 8
 
 
+def strip_riscos_suffix(name: str) -> str:
+    """Strip a RISC OS comma filetype suffix (``,ff9``, ``,D87``, ...),
+    if present, leaving the underlying name."""
+    if "," in name:
+        return name.rsplit(",", 1)[0]
+    return name
+
+
+def resolve_riscos_entry(
+    directory: Path, wanted_name: str, *, is_dir: bool = False
+) -> Path:
+    """Find *wanted_name* inside *directory*, the way a RISC OS filing system
+    would when files have been extracted onto a case-sensitive filesystem.
+
+    RISC OS names are case-insensitive, and extracted trees commonly carry
+    comma filetype suffixes with paired ``.inf`` sidecars (for example
+    ``!DOCDATA,D87`` plus ``!DOCDATA,D87.inf``, ``CHAPTER5/TEXT,D88``,
+    ``STORY10,AFF``). Match the base name case-insensitively, skip ``.inf``
+    sidecars, and prefer an exact unsuffixed match if several exist.
+
+    Raises ``FileNotFoundError`` if nothing matches.
+    """
+    matches = []
+    for entry in directory.iterdir():
+        if entry.name.lower().endswith(".inf"):
+            continue
+        if entry.is_dir() != is_dir:
+            continue
+        if strip_riscos_suffix(entry.name).casefold() == wanted_name.casefold():
+            matches.append(entry)
+    if not matches:
+        kind = "directory" if is_dir else "file"
+        raise FileNotFoundError(
+            f"required {kind} {wanted_name!r} not found in {directory}"
+        )
+    matches.sort(key=lambda entry: (entry.name != wanted_name, "," in entry.name, entry.name))
+    return matches[0]
+
+
 @dataclass
 class DocumentSource:
     """Access to one Impression document's raw data.
@@ -47,19 +86,30 @@ class DocumentSource:
     def open(cls, path: str | Path) -> "DocumentSource":
         path = Path(path)
         directory_mode = path.is_dir()
-        docdata_path = path / DOCDATA_NAME if directory_mode else path
+        docdata_path = (
+            resolve_riscos_entry(path, DOCDATA_NAME) if directory_mode else path
+        )
         docdata = docdata_path.read_bytes()
         return cls(path=path, directory_mode=directory_mode, docdata=docdata)
 
+    def chapter_directory(self, chapter_directory: str) -> Path:
+        """Resolve a directory-mode chapter subdirectory, tolerating RISC OS
+        case differences and comma filetype suffixes."""
+        return resolve_riscos_entry(self.path, chapter_directory, is_dir=True)
+
     def read_picture_file(self, chapter_directory: str, story_id: int) -> bytes:
         """Read a directory-mode DCPICT entry's whole StoryN file."""
-        return (self.path / chapter_directory / f"Story{story_id}").read_bytes()
+        directory = self.chapter_directory(chapter_directory)
+        return resolve_riscos_entry(
+            directory, f"Story{story_id}"
+        ).read_bytes()
 
     def read_text_chunk(self, chapter_directory: str, chunk_id: int) -> bytes:
         """Read a directory-mode DCTEXT entry's chunk from a chapter's
         Text file, scanning textchunkstr-framed chunks by id; see
         "Directory layout and story files"."""
-        data = (self.path / chapter_directory / "Text").read_bytes()
+        directory = self.chapter_directory(chapter_directory)
+        data = resolve_riscos_entry(directory, "Text").read_bytes()
         pos = 0
         while pos + TEXT_CHUNK_HEADER_SIZE <= len(data):
             length = binary.u32(data, pos)

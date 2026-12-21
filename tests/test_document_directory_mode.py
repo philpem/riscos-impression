@@ -108,3 +108,33 @@ def test_directory_mode_text_chunk_scanning_skips_non_matching_chunks(tmp_path):
     document = load_document(doc_dir)
     text_entry = document.dictionary[2]
     assert document.story_bytes(text_entry) == wanted_content
+
+
+def test_directory_mode_accepts_riscos_case_and_comma_suffixes(tmp_path):
+    """Extracted RISC OS trees use upper-case names, comma filetype suffixes
+    and paired .inf sidecars (e.g. ``!DOCDATA,D87``, ``CHAPTER42/TEXT,D88``,
+    ``STORY7,AFF``). Directory-mode loading must resolve those names the way
+    RISC OS itself would, ignoring the .inf sidecars."""
+    doc_dir = tmp_path / "MyDoc"
+    doc_dir.mkdir()
+    docdata = _build_directory_mode_docdata()
+    (doc_dir / "!DOCDATA,D87").write_bytes(docdata)
+    (doc_dir / "!DOCDATA,D87.inf").write_bytes(b"not the document")
+
+    chapter_dir = doc_dir / "CHAPTER42"
+    chapter_dir.mkdir()
+
+    chunk_content = b"Hello, this is the story text."
+    chunk = struct.pack("<II", 8 + len(chunk_content), 5) + chunk_content
+    (chapter_dir / "TEXT,D88").write_bytes(chunk)
+    (chapter_dir / "TEXT,D88.inf").write_bytes(b"not the text")
+    (chapter_dir / "STORY7,AFF").write_bytes(b"picture bytes go here")
+    (chapter_dir / "STORY7,AFF.inf").write_bytes(b"not the picture")
+
+    document = load_document(doc_dir)
+
+    text_entry = document.dictionary[2]
+    picture_entry = document.dictionary[3]
+
+    assert document.story_bytes(text_entry) == chunk_content
+    assert document.picture_bytes(picture_entry) == b"picture bytes go here"

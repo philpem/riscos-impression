@@ -1,4 +1,4 @@
-"""Loading of legacy (v20/v22) Impression documents.
+"""Loading of legacy (v14/v20/v21/v22) Impression documents.
 
 Older Impression releases stored directory-mode documents as chapter files
 (``Text`` and ``StoryN``) described by a mapping table, rather than the
@@ -23,6 +23,7 @@ from riscos_impression.io.source import (
     DocumentSource,
     resolve_riscos_entry,
     strip_riscos_suffix,
+    text_chunk_length,
 )
 from riscos_impression.model.dictionary import DictionaryEntry, DictionaryEntryType
 from riscos_impression.model.document import (
@@ -202,15 +203,13 @@ def _build_file_signature(directory: Path) -> _FileSignature:
         # Text file chunks are an 8-byte header (total length, chunk id)
         # followed by the payload; the id is what mapping entries reference.
         while pos + 8 <= len(data):
-            next_length = binary.u32(data, pos)
-            ident = binary.u32(data, pos + 4)
-            if next_length < 8 or pos + next_length > len(data):
+            next_length = text_chunk_length(binary.u32(data, pos), len(data) - pos)
+            if next_length is None:
                 break
+            ident = binary.u32(data, pos + 4)
             identities.append(ident)
             id_addresses[ident] = (pos + 8, pos + next_length)
             pos += next_length
-            if next_length == 0:
-                break
 
     stories: dict[int, int] = {}
     for entry in directory.iterdir():
@@ -246,7 +245,7 @@ def _parse_mapping_signatures(
     4 = a zero-length placeholder.  A new Text-file entry ends the previous
     signature.
     """
-    block_size = 0x28 if header.version in (20, 22) else 0x20
+    block_size = 0x28 if header.version in (20, 21, 22) else 0x20
     start = header.mapping
     end = min(header.content_table, len(data))
     if start >= end:
@@ -285,14 +284,25 @@ def _parse_mapping_signatures(
     return signatures
 
 
-def _signature_matches(signature: dict, file_signature: _FileSignature) -> bool:
+def _signature_matches(
+    signature: dict,
+    file_signature: _FileSignature,
+    *,
+    require_length: bool = True,
+    allow_missing_stories: bool = False,
+) -> bool:
     """Return True if a mapping signature describes *file_signature*.
 
-    Matching uses file length, the ordered sequence of Text chunk ids and
-    the StoryN numbers/sizes, because mapping entries carry no chapter
-    directory names.
+    Matching primarily uses the Text file length plus the ordered sequence of
+    Text chunk ids and the StoryN numbers/sizes, because mapping entries
+    carry no chapter directory names.  Some v14 documents have a mapping
+    length word that does not agree with the actual extracted Text file size
+    (while their chunk ids and Story sizes still agree), so the caller can
+    retry with *require_length=False* as a fallback.  Likewise a real disc
+    image may be missing an orphan StoryN file; *allow_missing_stories*
+    ignores absent story files after the stricter passes have failed.
     """
-    if file_signature.length != signature["length"]:
+    if require_length and file_signature.length != signature["length"]:
         return False
     identity_index = 0
     for element in signature["elements"]:
@@ -305,6 +315,8 @@ def _signature_matches(signature: dict, file_signature: _FileSignature) -> bool:
         elif element[0] == "story":
             number, length = element[1], element[2]
             if number not in file_signature.stories:
+                if allow_missing_stories:
+                    continue
                 return False
             if file_signature.stories[number] != length:
                 return False
@@ -338,16 +350,51 @@ def _build_directory_content_resolver(
     unused = dict(file_signatures)
     for index, signature in enumerate(signatures):
         match = None
-        # Prefer an as-yet-unused directory; falling back to reused ones
-        # keeps documents with genuinely identical chapters working.
-        for directory, file_signature in unused.items():
-            if _signature_matches(signature, file_signature):
-                match = (directory, file_signature)
+        # Prefer exact length matches among as-yet-unused directories.  A
+        # second pass ignores the (occasionally stale in v14) length word
+        # and picks the closest-sized unused directory by ids/stories.
+        match_options = (
+            (True, False),
+            (False, False),
+            (True, True),
+            (False, True),
+        )
+        for require_length, allow_missing in match_options:
+            candidates = [
+                (directory, file_signature)
+                for directory, file_signature in unused.items()
+                if _signature_matches(
+                    signature,
+                    file_signature,
+                    require_length=require_length,
+                    allow_missing_stories=allow_missing,
+                )
+            ]
+            if candidates:
+                candidates.sort(
+                    key=lambda item: abs(item[1].length - signature["length"])
+                )
+                match = candidates[0]
                 break
         if match is None:
-            for directory, file_signature in file_signatures.items():
-                if _signature_matches(signature, file_signature):
-                    match = (directory, file_signature)
+            # Documents can contain genuinely identical chapters; allow a
+            # directory to satisfy more than one mapping entry.
+            for require_length, allow_missing in match_options:
+                candidates = [
+                    (directory, file_signature)
+                    for directory, file_signature in file_signatures.items()
+                    if _signature_matches(
+                        signature,
+                        file_signature,
+                        require_length=require_length,
+                        allow_missing_stories=allow_missing,
+                    )
+                ]
+                if candidates:
+                    candidates.sort(
+                        key=lambda item: abs(item[1].length - signature["length"])
+                    )
+                    match = candidates[0]
                     break
         if match is None:
             raise ImpressionFormatError(
@@ -373,13 +420,16 @@ def _build_directory_content_resolver(
                 number, length = element[1], element[2]
                 try:
                     story_path = resolve_riscos_entry(directory, f"Story{number}")
-                except FileNotFoundError as exc:
-                    raise ImpressionFormatError(
-                        f"legacy chapter {directory.name} is missing Story{number}"
-                    ) from exc
-                ranges[(address, address + length)] = _ContentRange(
-                    story_path, 0, length
-                )
+                except FileNotFoundError:
+                    # A missing orphan story file (seen in real disc extractions)
+                    # should leave a hole in the virtual address map rather than
+                    # failing the whole document; any frame pointing at it will
+                    # simply have no content.
+                    ranges[(address, address + length)] = None
+                else:
+                    ranges[(address, address + length)] = _ContentRange(
+                        story_path, 0, length
+                    )
                 address += length
             elif kind == "identity":
                 start_within, end_within = file_signature.id_addresses.get(
@@ -518,14 +568,14 @@ class _ContentStore:
 
 
 def _make_records(
-    raw_page: LegacyRawPage, store: _ContentStore
+    raw_page: LegacyRawPage, store: _ContentStore, version: int
 ) -> tuple[ObjectRecord, ...]:
     """Build common ObjectRecord wrappers for a legacy page's frames."""
     records: list[ObjectRecord] = []
     for raw_frame in raw_page.frames:
         object_type = resolve_object_type(raw_frame.raw_type)
         dictionary_index = store.index_for(raw_frame)
-        frame = parse_legacy_frame(raw_frame, dictionary_index)
+        frame = parse_legacy_frame(raw_frame, dictionary_index, version)
         if frame is None:
             # Unrecognised frame type: skip rather than inventing a frame.
             continue
@@ -546,12 +596,13 @@ def _make_records(
 def _build_page_group(
     raw_page: LegacyRawPage,
     store: _ContentStore,
+    version: int,
     master_page: Optional[PageGroup] = None,
 ) -> PageGroup:
     return PageGroup(
         page=parse_legacy_page_body(raw_page),
         offset=raw_page.address,
-        records=_make_records(raw_page, store),
+        records=_make_records(raw_page, store, version),
         master_page=master_page,
     )
 
@@ -571,7 +622,9 @@ def load_legacy_document(
     raw_master_pages, raw_chapter_pages = parse_legacy_pages(data, header)
     store = _ContentStore(resolver)
 
-    master_page_groups = [_build_page_group(page, store) for page in raw_master_pages]
+    master_page_groups = [
+        _build_page_group(page, store, header.version) for page in raw_master_pages
+    ]
 
     # Old documents have no XSECT records; the chapter number packed into
     # each chapter page's word 24 is what groups pages into chapters.
@@ -594,7 +647,9 @@ def load_legacy_document(
                 and 0 <= definition < len(master_page_groups)
                 else None
             )
-            page_groups.append(_build_page_group(raw_page, store, master))
+            page_groups.append(
+                _build_page_group(raw_page, store, header.version, master)
+            )
 
         master_page_1 = page_groups[0].master_page if page_groups else None
         master_page_2 = None
@@ -689,4 +744,4 @@ def is_legacy_document(data: bytes) -> bool:
     if len(data) < 12:
         return False
     version = binary.u32(data, 8)
-    return version in (20, 22)
+    return version in (14, 20, 21, 22)

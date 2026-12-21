@@ -27,21 +27,39 @@ def _legacy_header(
     data = bytearray(LEGACY_HEADER_SIZE)
     struct.pack_into("<I", data, 4, 0x12345678)
     struct.pack_into("<I", data, 8, version)
-    offsets = {
-        0x0B0: stylebase,
-        0x0C4: borders,
-        0x0E4: mapping,
-        0x0EC: content_table,
-        0x0F4: master_pages,
-        0x0FC: end_master_pages,
-        0x100: chapter_pages,
-        0x104: end_chapter_pages,
-        0x108: content,
-    }
+    if version == 14:
+        # v14 has a shorter offset table and duplicate words for the shared
+        # mapping/content/master/chapter regions; write both duplicates.
+        offsets = {
+            0x0B0: stylebase,
+            0x0D4: mapping,
+            0x0D8: mapping,
+            0x0DC: content_table,
+            0x0E0: content_table,
+            0x0E4: master_pages,
+            0x0E8: master_pages,
+            0x0EC: chapter_pages,
+            0x0F0: chapter_pages,
+            0x0F8: content,
+        }
+        name_offset = 0xFC
+    else:
+        offsets = {
+            0x0B0: stylebase,
+            0x0C4: borders,
+            0x0E4: mapping,
+            0x0EC: content_table,
+            0x0F4: master_pages,
+            0x0FC: end_master_pages,
+            0x100: chapter_pages,
+            0x104: end_chapter_pages,
+            0x108: content,
+        }
+        name_offset = 0x10C
     for offset, value in offsets.items():
         struct.pack_into("<I", data, offset, value)
     name = oldname.encode("latin-1")[:12]
-    data[0x10C : 0x10C + len(name)] = name
+    data[name_offset : name_offset + len(name)] = name
     return bytes(data)
 
 
@@ -86,6 +104,15 @@ def build_legacy_document(
         font_style_name="Homerton.Medium",
         values={"font_size": 200},
     )
+    if version == 14:
+        # v14 omits the two unknown words at header offsets 12/16, shifting
+        # the key/flags word and name earlier by eight bytes.
+        style_record = (
+            style_record[0:12]
+            + style_record[20:24]
+            + style_record[24:56]
+            + style_record[56:]
+        )
     # The style table's slot-0 offset is relative to the table start;
     # build_style_table already lays it out with the record after the
     # 255-entry offset array.
@@ -97,10 +124,17 @@ def build_legacy_document(
     chunk_id = 5
     text_file = struct.pack("<II", 8 + len(payload), chunk_id) + payload
 
-    mapping = (
-        struct.pack("<10I", 0x200003, 0, len(text_file), *([0] * 7))
-        + struct.pack("<10I", 0x200202, chunk_id, *([0] * 8))
-    )
+    if version == 14:
+        # v14 mapping entries are 32 bytes (8 words) rather than 40.
+        mapping = (
+            struct.pack("<8I", 0x200003, 0, len(text_file), *([0] * 5))
+            + struct.pack("<8I", 0x200202, chunk_id, *([0] * 6))
+        )
+    else:
+        mapping = (
+            struct.pack("<10I", 0x200003, 0, len(text_file), *([0] * 7))
+            + struct.pack("<10I", 0x200202, chunk_id, *([0] * 8))
+        )
     mapping_offset = style_end
     content_table = mapping_offset + len(mapping)
     master_pages = content_table

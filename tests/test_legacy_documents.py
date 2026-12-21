@@ -1,4 +1,4 @@
-"""Tests for loading legacy (v20/v22) directory-mode Impression documents."""
+"""Tests for loading legacy (v14/v20/v21/v22) directory-mode Impression documents."""
 
 from pathlib import Path
 
@@ -13,7 +13,7 @@ from riscos_impression.model.story import Run
 from tests.fixtures.legacy_builders import write_legacy_document
 
 
-@pytest.mark.parametrize("version", [20, 22])
+@pytest.mark.parametrize("version", [14, 20, 21, 22])
 def test_legacy_document_loads_story_text(tmp_path, version):
     root = write_legacy_document(
         tmp_path / "LegacyDoc",

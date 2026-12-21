@@ -198,8 +198,17 @@ class Style:
         return decode_colour_word(self.underline_colour_word, colours)
 
 
-def _parse_style_header(data: bytes, offset: int) -> dict:
-    key_word = binary.u32(data, offset + 20)
+def _parse_style_header(data: bytes, offset: int, version: int = 28) -> dict:
+    # v14's fixed style header is 48 bytes: it omits the two unknown words
+    # at +12/+16 of the later 56-byte header, moving the key/flags word to
+    # +12 and the 32-byte style name to +16.
+    if version == 14:
+        key_offset = offset + 12
+        name_offset = offset + 16
+    else:
+        key_offset = offset + 20
+        name_offset = offset + 24
+    key_word = binary.u32(data, key_offset)
     return dict(
         flags1=binary.u32(data, offset + 0),
         flags2=binary.u32(data, offset + 4),
@@ -215,14 +224,14 @@ def _parse_style_header(data: bytes, offset: int) -> dict:
         paragraph_apply=binary.bit(key_word, 29),
         is_contents_entry_style=binary.bit(key_word, 30),
         is_index_entry_style=binary.bit(key_word, 31),
-        name=binary.cstring(data, offset + 24, 32),
+        name=binary.cstring(data, name_offset, 32),
     )
 
 
 def _decode_style_body(
     data: bytes, offset: int, index: int, is_body_text: bool, version: int = 28
 ) -> Style:
-    header = _parse_style_header(data, offset)
+    header = _parse_style_header(data, offset, version)
     flags1 = header["flags1"]
     flags2 = header["flags2"]
     tabs = header["tabs"]
@@ -245,7 +254,8 @@ def _decode_style_body(
         "xxx627": header["xxx627"],
         "xxx628": header["xxx628"],
     }
-    cursor = _Cursor(data, offset + STYLESTR_HEADER_SIZE)
+    header_size = 48 if version == 14 else STYLESTR_HEADER_SIZE
+    cursor = _Cursor(data, offset + header_size)
 
     # --- One-byte fields, in on-disk order --------------------------------
     if present1(0):
@@ -349,7 +359,14 @@ def _decode_style_body(
     # Impression 1.x (version 20) gates the name string on flags1 bit 7
     # while still using flags2 bit 21 only for the placeholder word; later
     # versions gate both on flags2 bit 21.
-    font_name_present = present1(7) if version == 20 else present2(21)
+    if version == 20:
+        font_name_present = present1(7)
+    elif version == 14:
+        # The older-format style parser requires both the font selector flag
+        # (flags1 bit 7) and the font-name flag (flags2 bit 21).
+        font_name_present = present1(7) and present2(21)
+    else:
+        font_name_present = present2(21)
     font_style_name = None
     if font_name_present:
         font_style_name = binary.cstring(cursor.data, cursor.pos, 40)
@@ -420,8 +437,17 @@ def parse_style_table(
     """Decode the style table: a 255-entry array of 4-byte offsets
     (relative to stylebase) at stylebase, each either zero (slot unused)
     or pointing to a stylestr record. Slot 0 is the body-text style."""
+    # v14's style offset table is shorter than the 255-entry v20+ table:
+    # the first entry's value is also the byte offset of the first style
+    # record, so dividing it by four gives the table entry count (the final
+    # entry is an end-of-table pointer rather than a style slot).
+    slot_count = STYLE_TABLE_SLOTS
+    if version == 14 and len(data) >= stylebase + 4:
+        first_offset = binary.u32(data, stylebase)
+        if first_offset >= 8 and first_offset % 4 == 0:
+            slot_count = min(STYLE_TABLE_SLOTS, first_offset // 4 - 1)
     styles = []
-    for slot in range(STYLE_TABLE_SLOTS):
+    for slot in range(slot_count):
         entry_offset = binary.u32(data, stylebase + slot * 4)
         if entry_offset == 0:
             continue

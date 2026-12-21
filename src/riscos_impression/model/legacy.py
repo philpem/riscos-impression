@@ -1,5 +1,4 @@
-"""Readers for the legacy Impression formats used by Impression II and
-Impression Junior (format versions 20 and 22).
+"""Readers for the legacy Impression formats (versions 14, 20, 21 and 22).
 
 These older documents use a compact header and a block-oriented container
 inside their directory-mode ``!DocData`` and chapter ``Text``/``StoryN``
@@ -35,15 +34,36 @@ from riscos_impression.model.story import (
     TabMark,
 )
 
-LEGACY_VERSIONS = frozenset({20, 22})
+LEGACY_VERSIONS = frozenset({14, 20, 21, 22})
 
 #: Header word offset -> table offset field name.  Versions 20 and 22 share
-#: this layout: the fixed header is 280 bytes, ending with a 12-byte internal
-#: filename at 0x10C.  Unlike v28+ there are no header fields for a colour
-#: table, numbering table, object dictionary or master dictionary; legacy
-#: directory documents derive all content locations from the mapping table.
+#: the same layout (280-byte header with the internal filename at 0x10C);
+#: version 14 has a shorter header (filename at 0xFC) and duplicate offset
+#: words where the later versions split regions.  Unlike v28+ there are no
+#: header fields for a colour table, numbering table, object dictionary or
+#: master dictionary; legacy directory documents derive all content
+#: locations from the mapping table.
 _OFFSET_TABLES = {
+    14: {
+        0x0B0: "stylebase",
+        0x0D8: "mapping",
+        0x0E0: "content_table",
+        0x0E8: "master_pages",
+        0x0F0: "chapter_pages",
+        0x0F8: "content",
+    },
     20: {
+        0x0B0: "stylebase",
+        0x0C4: "borders",
+        0x0E4: "mapping",
+        0x0EC: "content_table",
+        0x0F4: "master_pages",
+        0x0FC: "end_master_pages",
+        0x100: "chapter_pages",
+        0x104: "end_chapter_pages",
+        0x108: "content",
+    },
+    21: {
         0x0B0: "stylebase",
         0x0C4: "borders",
         0x0E4: "mapping",
@@ -87,25 +107,35 @@ class LegacyHeader:
 
 
 def parse_legacy_header(data: bytes) -> LegacyHeader:
-    """Parse a legacy (v20/v22) file header and its version-specific offset
-    table."""
-    # The compact header ends with the 12-byte internal filename at 0x10C,
-    # so 0x118 bytes is the minimum needed to read every field.
-    if len(data) < 0x118:
-        raise ValueError(
-            f"legacy Impression file is too short for its header ({len(data)} bytes)"
-        )
+    """Parse a legacy (v14/v20/v22) file header and its version-specific
+    offset table."""
+    if len(data) < 12:
+        raise ValueError(f"legacy Impression file is too short ({len(data)} bytes)")
     version = binary.u32(data, 8)
     if version not in _OFFSET_TABLES:
         raise ValueError(f"unsupported legacy Impression version {version}")
 
+    # The internal filename follows the offset table: at 0xFC for v14 and
+    # at 0x10C for the longer v20/v22 header.
+    filename_offset = 0xFC if version == 14 else 0x10C
+    minimum_size = filename_offset + 12
+    if len(data) < minimum_size:
+        raise ValueError(
+            f"legacy Impression file is too short for its header ({len(data)} bytes)"
+        )
     values = {
         name: binary.u32(data, field_offset)
         for field_offset, name in _OFFSET_TABLES[version].items()
     }
+    if version == 14:
+        # v14 has no borders offset or explicit end-master/end-chapter
+        # fields; its page areas run up to the start of the next area.
+        values.setdefault("borders", 0)
+        values.setdefault("end_master_pages", values["chapter_pages"])
+        values.setdefault("end_chapter_pages", values["content"])
     return LegacyHeader(
         version=version,
-        oldname=binary.cstring(data, 0x10C, 12),
+        oldname=binary.cstring(data, filename_offset, 12),
         **values,
     )
 
@@ -332,7 +362,34 @@ def parse_legacy_page_body(raw: LegacyRawPage) -> Page:
     )
 
 
-def parse_legacy_frame(raw: LegacyRawFrame, dictionary_index: int) -> Optional[Frame]:
+def _parse_v14_picture_frame(padded: bytes) -> PictureFrame:
+    """Parse a v14 picture frame extension.
+
+    v14 uses a shorter extension than v20+: the scale/shift words sit 24
+    bytes earlier (body offset 80 rather than 104) and there is no rotation
+    word.
+    """
+    common = dataclasses.replace(Frame.from_bytes(padded, 0))
+    flags = binary.u32(padded, 20)
+    group_flags = binary.u32(padded, 72)
+    return PictureFrame(
+        **dataclasses.asdict(common),
+        use_ps_screen=binary.bit(flags, 16),
+        use_recommended_screen=binary.bit(group_flags, 15),
+        xscale=binary.s32(padded, 80),
+        yscale=binary.s32(padded, 84),
+        xshift=binary.s32(padded, 88),
+        yshift=binary.s32(padded, 92),
+        angle=0,
+        lpi=0,
+        psscreen=0,
+        boundary=None,
+    )
+
+
+def parse_legacy_frame(
+    raw: LegacyRawFrame, dictionary_index: int, version: int = 22
+) -> Optional[Frame]:
     """Convert a legacy raw frame into the common Frame model, replacing its
     content-table reference with the synthesized *dictionary_index*."""
     # Present a full-size buffer so the common frame parser can read its
@@ -350,12 +407,19 @@ def parse_legacy_frame(raw: LegacyRawFrame, dictionary_index: int) -> Optional[F
             BlankFrame.from_bytes(padded, 0), dictionary_index=dictionary_index
         )
     if object_type is ObjectType.GUIDE:
-        return dataclasses.replace(GuideFrame.from_bytes(padded, 0), dictionary_index=dictionary_index)
+        return dataclasses.replace(
+            GuideFrame.from_bytes(padded, 0), dictionary_index=dictionary_index
+        )
     if object_type is ObjectType.GROUP:
-        return dataclasses.replace(GroupFrame.from_bytes(padded, 0), dictionary_index=dictionary_index)
+        return dataclasses.replace(
+            GroupFrame.from_bytes(padded, 0), dictionary_index=dictionary_index
+        )
     if object_type is ObjectType.PICTURE:
         try:
-            frame = PictureFrame.from_bytes(padded, 0, len(raw.body))
+            if version == 14:
+                frame = _parse_v14_picture_frame(padded)
+            else:
+                frame = PictureFrame.from_bytes(padded, 0, len(raw.body))
             return dataclasses.replace(frame, dictionary_index=dictionary_index)
         except Exception:
             # A damaged picture extension should not drop the whole frame;

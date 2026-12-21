@@ -271,10 +271,14 @@ ARM/RISC OS byte order, and all offset fields are byte offsets measured
 from the start of this header (offset 0).
 </p>
 <p>
-The first three words identify and version the document; a converter
-should refuse a document whose version word is below 28, which the
-TransIMP converter treats as "too old a version of Impression" to
-convert reliably.
+The first three words identify and version the document; the TransIMP
+converter (and this description) covers the later v28+ layout and treats
+version words below 28 as "too old a version of Impression" to convert
+reliably.  Impression II and Impression Junior directory-mode documents
+(versions 20 and 22) use a compact header without the colour, numbering
+or dictionary offset fields described below, plus page/content block
+streams instead of object-record and ilinestr streams; `riscos-impression`
+decodes those separately in its legacy loader.
 </p>
 <p>
 <offset-table head-number="Offset" head-name="Name" head-data-size="Size" head-value="Contents">

@@ -89,7 +89,8 @@ class FileHeader:
         if version < MIN_VERSION:
             raise ImpressionFormatError(
                 f"document format version {version} is older than the "
-                f"minimum supported version {MIN_VERSION}"
+                f"minimum supported modern version {MIN_VERSION} "
+                "(legacy v20/v22 directory documents are handled separately)"
             )
 
         return cls(

@@ -155,6 +155,12 @@ def test_paragraph_css_properties_fixed_line_height_smaller_than_the_font_falls_
     assert props["line-height"] == "33.60pt"  # 28pt * 1.2, not the stale 19.66pt
 
 
+def test_paragraph_css_properties_tight_but_plausible_fixed_line_height_is_honoured():
+    style = _style(1, is_body_text=True, font_size=200, line_spacing_raw=0x80013A02)  # 14.85pt
+    props = paragraph_css_properties(style)
+    assert props["line-height"] == "14.85pt"
+
+
 def test_paragraph_css_properties_positive_right_indent_needs_a_max_width_to_apply_at_all():
     # Regression test: a POSITIVE right_indent_raw (Style.
     # right_indent_is_delta True; DDL kind 2, INDENTOFFSET in the

@@ -431,18 +431,18 @@ def paragraph_line_height_pt(style: Style) -> float:
     ported from pdfdoc.py's own _line_height_pt, kept independently
     here rather than imported (matching this project's convention of
     self-contained converters; see the module docstring). Includes the
-    same fixed-value floor pdfdoc.py uses: a FIXED line spacing value
-    smaller than the style's own natural 120% default is a stale
-    snapshot from some earlier, smaller font size the style was last
-    edited at (confirmed against a real document, Telegraph from the
-    local moreexamples/ corpus, whose "Main Heading" style's own frozen
-    leading was barely 70% of its current font size) and must not be
-    trusted verbatim -- it can still widen spacing when genuinely
-    larger than the natural default, just never shrink it into overlap."""
+    same fixed-value sanity check pdfdoc.py uses: a FIXED line spacing
+    value below 80% of the style's own font size is a stale snapshot from
+    some earlier, smaller font size the style was last edited at and
+    would overlap lines, so fall back to 120%; ordinary deliberately tight
+    fixed leadings (116-119% of the font size) are honoured verbatim."""
     size = (style.font_size or _DEFAULT_FONT_SIZE_16THS) / 16.0
     if style.line_spacing_raw is not None:
         if style.line_spacing_is_fixed:
-            return max(abs(style.line_spacing) / UNIT, size * 1.2)
+            fixed = abs(style.line_spacing) / UNIT
+            if fixed < size * 0.8:
+                return size * 1.2
+            return fixed
         percent = (style.line_spacing / 100.0) if style.line_spacing else 100
         return size * (percent / 100.0)
     return size * 1.2

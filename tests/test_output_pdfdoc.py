@@ -98,6 +98,19 @@ def test_choose_standard_font_honours_bold_italic():
     assert choose_standard_font(_style(1, font_style_name="Homerton.Medium", italic=1)) == "Helvetica-Oblique"
 
 
+def test_approx_width_script_fallback_scales_to_fit_short_name():
+    # Freestyle.Script is a narrow handwriting face; the Helvetica fallback
+    # would otherwise measure "Paul Beverley" far wider than its 124pt frame.
+    style = _style(
+        1,
+        is_body_text=True,
+        font_style_name="Freestyle.Script",
+        font_size=480,
+        font_aspect_ratio=58982,  # the style's own 90% horizontal scale
+    )
+    assert _approx_width("Paul Beverley", style) <= 124.236
+
+
 def test_all_fourteen_standard_fonts_declared():
     assert len(STANDARD_FONTS) == 14
     assert "Symbol" in STANDARD_FONTS
@@ -183,6 +196,16 @@ def test_line_height_fixed_value_smaller_than_the_font_falls_back_to_120_percent
     # never produce less spacing than the natural 120% default.
     style = _style(1, is_body_text=True, font_size=448, line_spacing_raw=0x80014CCC)  # 28pt
     assert _line_height_pt(style) == 28.0 * 1.2
+
+
+def test_line_height_fixed_value_slightly_below_120_percent_is_honoured():
+    # Real legacy styles use 14.0pt fixed leading for 12pt text and
+    # 14.85pt for 12.5pt text; these are intentional tight leadings, not
+    # stale snapshots, and must not be rounded up to 120%.
+    style = _style(1, is_body_text=True, font_size=200, line_spacing_raw=0x80013A02)  # 12.5pt, 14.85pt
+    assert _line_height_pt(style) == 14.85
+    style = _style(1, is_body_text=True, font_size=192, line_spacing_raw=0x800136B0)  # 12pt, 14pt
+    assert _line_height_pt(style) == 14.0
 
 
 def test_line_height_no_line_spacing_field_uses_default_120_percent():
@@ -308,6 +331,20 @@ def test_wrap_tokens_wraps_when_a_word_would_overflow():
     assert len(lines) == 2
     assert "".join(t.text for t in lines[0]) == "aaaaaaaaaa"
     assert "".join(t.text for t in lines[1]) == "bbbbbbbbbb"
+
+
+def test_wrap_tokens_tolerates_sub_point_metric_drift():
+    style = _style(1, is_body_text=True, font_size=160)
+    tokens = [_word("hello", style=style), _space(style=style), _word("world", style=style)]
+    width = _approx_width("hello world", style)
+    one_line = _wrap_tokens(
+        tokens, tab_base_x=0.0, line_start_first=0.0, line_start_normal=0.0, right_edge=width - 0.5
+    )
+    assert len(one_line) == 1
+    two_lines = _wrap_tokens(
+        tokens, tab_base_x=0.0, line_start_first=0.0, line_start_normal=0.0, right_edge=width - 1.5
+    )
+    assert len(two_lines) == 2
 
 
 def test_wrap_tokens_tab_past_right_edge_forces_a_wrap():
@@ -1358,6 +1395,56 @@ def test_repel_ignores_an_obstacle_stacked_behind_the_text_frame(tmp_path):
     assert x < 10.0  # not pushed right past the hidden 30pt obstacle
 
 
+def test_embed_only_paragraph_does_not_add_space_after(tmp_path):
+    from riscos_impression.output.pdfdoc import PDFConverter
+
+    body = _style(0, is_body_text=True, font_size=160, space_after=6000)
+    text_frame = _frame(x0=0, y0=0, x1=100000, y1=25000, dictionary_index=0)
+    picture_frame = _picture(
+        x0=0, y0=0, x1=40000, y1=10000, embed_tag=42, dictionary_index=1
+    )
+    page = PageGroup(
+        page=Page(x0=0, y0=0, x1=100000, y1=100000, bleed=0, master_page_name=""),
+        offset=1000,
+        records=(_frame_record(1008, text_frame), _frame_record(1108, picture_frame)),
+    )
+    header = _header(mainpages2=900, masterpages1=50, contents2=100000)
+    section = _section(create_number=1, master_page_index=0)
+    master_page = PageGroup(
+        page=Page(x0=0, y0=0, x1=100000, y1=100000, bleed=0, master_page_name=""),
+        offset=100,
+        records=(),
+    )
+    chapter = Chapter(
+        section=section, offset=900, master_page_1=master_page, master_page_2=None, pages=(page,)
+    )
+    document = _document(
+        chapters=[chapter], master_pages=[master_page], styles=[body], header=header
+    )
+    document.dictionary.extend(
+        [
+            DictionaryEntry(index=0, type=DictionaryEntryType.TEXT, id=0, types=0),
+            DictionaryEntry(index=1, type=DictionaryEntryType.PICTURE, id=0, types=0xAFF),
+        ]
+    )
+    story = Story(
+        frame_chain=(),
+        paragraphs=(
+            Paragraph(items=(EmbedMark(embed_tag=42, style_slots=()),)),
+            Paragraph(items=(Run(text="After", style_slots=()),)),
+        ),
+    )
+    document.story = lambda entry: story  # noqa: ARG005 - test stub
+
+    converter = PDFConverter(document)
+    out = tmp_path / "out.pdf"
+    converter.convert(out)
+    data = out.read_bytes()
+
+    assert b"(After) Tj" in data
+    assert not any("overflowed" in e.message for e in converter.log.entries)
+
+
 def test_embed_frame_map_finds_a_frame_by_its_embed_tag():
     from riscos_impression.output.pdfdoc import PDFConverter
 
@@ -2003,6 +2090,32 @@ def test_repel_obstacles_for_page_slices_a_boundaried_picture_instead_of_its_box
         assert x0 == 60.0
         assert x1 <= 100.0
     assert any(x1 < 100.0 for _x0, _y0, x1, _y1 in rects)
+
+
+def test_repel_uses_glyph_band_not_the_full_leading_gap():
+    from riscos_impression.output.pdfdoc import PDFConverter
+
+    body = _style(0, is_body_text=True, font_size=160)  # 10pt, line-height 12pt
+    document = _document(styles=[body])
+    converter = PDFConverter(document)
+    converter.begin_document()
+    chapter = Chapter(section=_section(), offset=0, master_page_1=None, master_page_2=None, pages=())
+    paragraph = Paragraph(
+        items=(Run(text="aaaaaaaaaaaa bbbbbbbbbbbb", style_slots=()),)
+    )
+    # Second baseline ~40.8pt, glyph top ~48pt. The obstacle sits at
+    # 48.5..52pt: it overlaps the old leading band up to the previous
+    # baseline, but not the second line's actual glyphs.
+    assignments = converter._flow_paragraphs_into_containers(
+        (paragraph,),
+        0,
+        [(1, 2, 0.0, 0.0, 100.0, 60.0)],
+        chapter,
+        {1: [(0.0, 48.5, 30.0, 52.0)]},
+    )
+    lines = assignments[1]
+    assert len(lines) == 2
+    assert lines[1][1] == pytest.approx(0.0)
 
 
 def test_text_repels_around_an_obstacle_picture(tmp_path):

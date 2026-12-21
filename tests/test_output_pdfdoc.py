@@ -242,6 +242,16 @@ def test_pdf_str_unrepresentable_character_falls_back_to_question_mark():
 # ---------------------------------------------------------------------------
 
 
+
+
+def test_pdf_str_transliterates_riscos_dash_and_ligatures_to_winansi():
+    # RISC OS byte 0x99 decodes to U+2212 MINUS SIGN, which WinAnsi has no
+    # glyph for; it must become a visible dash rather than '?'.
+    from riscos_impression.output.pdfdoc import _pdf_str
+
+    assert _pdf_str("fax/modem \u2212 Since").encode("latin-1") == b"(fax/modem \x96 Since)"
+    assert _pdf_str("\ufb01nal \ufb02ower") == "(final flower)"
+
 def test_fill_colour_op_cmyk_uses_k_operator():
     colour = Colour(
         index=0, name="Test", model=ColourModel.CMYK, values=(0x8000, 0, 0, 0x10000),

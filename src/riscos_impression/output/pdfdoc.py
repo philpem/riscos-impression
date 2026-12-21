@@ -213,7 +213,7 @@ except ImportError:  # pragma: no cover - exercised by CI without the extra
     denormalise = None
     artworks_svg_fragment = None
 from riscos_impression.log import ConversionLog
-from riscos_impression.output import font_metrics
+from riscos_impression.output import extra_fonts, font_metrics
 from riscos_impression.model.colours import MAXCV, Colour, ColourModel
 from riscos_impression.model.dictionary import DictionaryEntryType, EmbeddedObjectType
 from riscos_impression.model.document_tree import Chapter, PageGroup
@@ -375,6 +375,23 @@ def _pdf_escape(text: str) -> str:
     return text.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
 
 
+#: Characters RISC OS documents use that Windows-1252 (the PDF
+#: standard fonts' WinAnsiEncoding) cannot represent directly.  Map
+#: them to the closest representable glyph/text instead of emitting a
+#: misleading '?': RISC OS 0x99 decodes to U+2212 MINUS SIGN, which is
+#: ubiquitous as a separator/dash in these documents; the ligatures
+#: and arrow/key glyphs also have sensible textual fallbacks.
+_PDF_TRANSLITERATIONS = {
+    "\u2212": "\u2013",  # minus sign -> en dash
+    "\ufb01": "fi",
+    "\ufb02": "fl",
+    "\u21e6": "<-",
+    "\u21e8": "->",
+    "\u21e7": "^",
+    "\u21e9": "v",
+}
+
+
 def _pdf_str(text: str) -> str:
     """A PDF literal string for *text*. Every text font this converter
     declares, other than Symbol/ZapfDingbats (which use their own
@@ -386,6 +403,9 @@ def _pdf_str(text: str) -> str:
     replace any character above U+00FF with '?', including every RISC
     OS smart quote/dash/ligature (see encoding.py; these decode to
     real Unicode code points, not raw Latin-1 ones)."""
+    for char, replacement in _PDF_TRANSLITERATIONS.items():
+        if char in text:
+            text = text.replace(char, replacement)
     escaped = _pdf_escape(text)
     raw = escaped.encode("cp1252", errors="replace")
     return "(" + raw.decode("latin-1") + ")"
@@ -518,10 +538,24 @@ def _approx_width(text: str, style: Style) -> float:
     # own DDL emission (font_aspect_ratio maps directly onto a style's
     # "scale" property, 0x10000 raw = unity, no inversion).
     aspect = style.font_aspect_ratio / 0x10000 if style.font_aspect_ratio else 1.0
+    extra_font = extra_fonts.find_font(
+        style.font_style_name, bool(style.bold), bool(style.italic)
+    )
+    if extra_font is not None:
+        fallback_width = extra_font.width_per_mille("?") or 500.0
+        total_per_mille = 0.0
+        for ch in text:
+            if ch == "\u00ad":
+                continue
+            width = extra_font.width_per_mille(ch)
+            total_per_mille += fallback_width if width is None else width
+        return total_per_mille / 1000.0 * size * aspect
     metrics_font = _riscos_metrics_font_name(style)
     if metrics_font is not None:
         total_per_mille = 0.0
         for ch in text:
+            if ch == "\u00ad":
+                continue
             per_mille = font_metrics.char_width_per_mille(metrics_font, ch)
             if per_mille is None:
                 break
@@ -533,7 +567,8 @@ def _approx_width(text: str, style: Style) -> float:
         # the flat per-family average below for the *whole* string,
         # same as when there's no metrics table for this font at all.
     family = choose_standard_font(style).split("-")[0]
-    return len(text) * size * _AVERAGE_WIDTH_FACTOR.get(family, 0.5) * aspect
+    visible_chars = sum(1 for ch in text if ch != "\u00ad")
+    return visible_chars * size * _AVERAGE_WIDTH_FACTOR.get(family, 0.5) * aspect
 
 
 def _line_height_pt(style: Style) -> float:
@@ -601,6 +636,11 @@ def _ascent_pt(style: Style) -> float:
     visibly low compared to the real document -- confirmed against a
     real page image the user supplied for PCI_Spec)."""
     size = (style.font_size or _DEFAULT_FONT_SIZE_16THS) / 16.0
+    extra_font = extra_fonts.find_font(
+        style.font_style_name, bool(style.bold), bool(style.italic)
+    )
+    if extra_font is not None:
+        return size * extra_font.ascent / extra_font.units_per_em
     family = choose_standard_font(style).split("-")[0]
     return size * _ASCENT_PER_MILLE.get(family, _ASCENT_PER_MILLE["Helvetica"]) / 1000.0
 
@@ -863,7 +903,9 @@ def _wrap_one_line(
     word or tab still gets its own line rather than being dropped)."""
     line: list[_Token] = []
     x = line_start
-    for i, tok in enumerate(tokens):
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
         if tok.kind in ("break", "embed"):
             _strip_trailing_space(line)
             return line, tokens[i:]
@@ -875,13 +917,33 @@ def _wrap_one_line(
             line.append(tok)
             segment_width = _segment_width(tokens[i + 1 :])
             x = _tab_advance(x, tab_base_x, tok.style, right_edge, segment_width)
+            i += 1
             continue
         width = _approx_width(tok.text, tok.style)
-        if tok.kind == "word" and line and x + width > right_edge:
-            _strip_trailing_space(line)
-            return line, tokens[i:]
+        if tok.kind == "word" and x + width > right_edge:
+            split = None
+            if "\u00ad" in tok.text:
+                for position in range(len(tok.text) - 1, -1, -1):
+                    if tok.text[position] != "\u00ad":
+                        continue
+                    prefix = _Token("word", tok.text[:position] + "-", tok.style)
+                    if x + _approx_width(prefix.text, tok.style) <= right_edge:
+                        rest_text = tok.text[position + 1 :]
+                        rest = _Token("word", rest_text, tok.style) if rest_text else None
+                        split = (prefix, rest)
+                        break
+            if split is not None:
+                prefix, rest = split
+                line.append(prefix)
+                _strip_trailing_space(line)
+                remaining = ([rest] if rest is not None else []) + tokens[i + 1 :]
+                return line, remaining
+            if line:
+                _strip_trailing_space(line)
+                return line, tokens[i:]
         line.append(tok)
         x += width
+        i += 1
     _strip_trailing_space(line)
     return line, []
 
@@ -1083,14 +1145,80 @@ class PDFConverter(Converter):
         self._embed_frame_maps: dict[int, dict[int, Frame]] = {}
         self._dictionary_by_index = {entry.index: entry for entry in self.document.dictionary}
         self._font_resource_name: dict[str, str] = {}
-        font_parts = []
+        self._font_resource_entries: list[str] = []
+        self._embedded_pdf_fonts: set[str] = set()
         for i, base in enumerate(STANDARD_FONTS, start=1):
             extra = "" if base in ("Symbol", "ZapfDingbats") else "/Encoding /WinAnsiEncoding "
             obj = self._writer.add(f"<< /Type /Font /Subtype /Type1 /BaseFont /{base} {extra}>>".encode("latin-1"))
             resource_name = f"F{i}"
             self._font_resource_name[base] = resource_name
-            font_parts.append(f"/{resource_name} {obj} 0 R")
-        self._font_resource_obj = self._writer.add(("<< " + " ".join(font_parts) + " >>").encode("latin-1"))
+            self._font_resource_entries.append(f"/{resource_name} {obj} 0 R")
+        self._font_resource_obj = self._writer.reserve()
+        self._update_font_resource_dict()
+
+    def _update_font_resource_dict(self) -> None:
+        self._writer.set(
+            self._font_resource_obj,
+            ("<< " + " ".join(self._font_resource_entries) + " >>").encode("latin-1"),
+        )
+
+    def _ensure_embedded_pdf_font(self, font) -> str:
+        name = font.pdf_name
+        if name in self._embedded_pdf_fonts:
+            return name
+        scale = 1000.0 / font.units_per_em
+        compressed = zlib.compress(font.data, 9)
+        font_file_obj = self._writer.add(
+            _stream_obj(
+                compressed,
+                f"/Filter /FlateDecode /Length1 {len(font.data)} ",
+            )
+        )
+        bbox = " ".join(_fmt(value * scale) for value in font.bbox)
+        cap_height = (font.cap_height if font.cap_height else font.ascent) * scale
+        descriptor_obj = self._writer.add(
+            (
+                f"<< /Type /FontDescriptor /FontName /{name} /Flags {font.pdf_flags} "
+                f"/FontBBox [{bbox}] /ItalicAngle {_fmt(font.post_italic_angle)} "
+                f"/Ascent {_fmt(font.ascent * scale)} /Descent {_fmt(font.descent * scale)} "
+                f"/CapHeight {_fmt(cap_height)} /StemV 80 /FontFile2 {font_file_obj} 0 R >>"
+            ).encode("latin-1")
+        )
+        widths = " ".join(str(value) for value in font.widths_1000())
+        cid_font_obj = self._writer.add(
+            (
+                f"<< /Type /Font /Subtype /CIDFontType2 /BaseFont /{name} "
+                f"/CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> "
+                f"/FontDescriptor {descriptor_obj} 0 R /DW 1000 /W [0 [{widths}]] "
+                f"/CIDToGIDMap /Identity >>"
+            ).encode("latin-1")
+        )
+        tounicode_obj = self._writer.add(_stream_obj(font.tounicode_cmap()))
+        font_obj = self._writer.add(
+            (
+                f"<< /Type /Font /Subtype /Type0 /BaseFont /{name} "
+                f"/Encoding /Identity-H /DescendantFonts [{cid_font_obj} 0 R] "
+                f"/ToUnicode {tounicode_obj} 0 R >>"
+            ).encode("latin-1")
+        )
+        resource_name = f"F{len(self._font_resource_entries) + 1}"
+        self._font_resource_name[name] = resource_name
+        self._font_resource_entries.append(f"/{resource_name} {font_obj} 0 R")
+        self._embedded_pdf_fonts.add(name)
+        self._update_font_resource_dict()
+        return name
+
+    def _pdf_text_run(
+        self,
+        text: str,
+        font_style_name: Optional[str],
+        bold: bool = False,
+        italic: bool = False,
+    ) -> tuple[str, str]:
+        extra_font = extra_fonts.find_font(font_style_name, bold, italic)
+        if extra_font is not None:
+            return self._ensure_embedded_pdf_font(extra_font), extra_font.pdf_text(text)
+        return _standard_font_for(font_style_name, bold, italic), _pdf_str(text)
 
     def begin_chapter(self, chapter: Chapter) -> None:
         self._chapter_number += 1
@@ -1151,6 +1279,7 @@ class PDFConverter(Converter):
         self._page_objs.append(self._writer.add(page_dict.encode("latin-1")))
 
     def end_document(self) -> None:
+        self._update_font_resource_dict()
         kids = " ".join(f"{n} 0 R" for n in self._page_objs)
         self._writer.set(
             self._pages_obj,
@@ -1277,6 +1406,31 @@ class PDFConverter(Converter):
 
         return [rect for frame, rect in cached if frame is not exclude and not fully_encloses(rect)]
 
+    def _story_embedded_tags(self) -> set[int]:
+        """Every embed_tag actually referenced by a story's EmbedMark.
+
+        Some documents (notably older directory-mode files) carry a
+        non-zero embedtag on picture frames that are meant to sit at
+        their own page box, without any matching story marker -- those
+        must still be drawn normally rather than silently skipped."""
+        cached = getattr(self, "_story_embed_tag_cache", None)
+        if cached is not None:
+            return cached
+        tags: set[int] = set()
+        for entry in self.document.dictionary:
+            if entry.type is not DictionaryEntryType.TEXT:
+                continue
+            try:
+                story = self.document.story(entry)
+            except Exception:  # noqa: BLE001 - malformed/unlinked entry
+                continue
+            for paragraph in story.paragraphs:
+                for item in paragraph.items:
+                    if isinstance(item, EmbedMark):
+                        tags.add(item.embed_tag)
+        self._story_embed_tag_cache = tags
+        return tags
+
     def _draw_frame(
         self,
         frame: Frame,
@@ -1289,7 +1443,7 @@ class PDFConverter(Converter):
         """Draw *frame*, whose own coordinates are relative to
         *source_origin*'s canvas. See _frame_appearance_and_origin for
         what changes when *frame* is master-linked."""
-        if frame.embed_tag:
+        if frame.embed_tag and frame.embed_tag in self._story_embedded_tags():
             # Anchored inline within a text story instead, at the
             # matching EmbedMark's own position -- never drawn at its
             # own raw position on the page in normal front-to-back
@@ -2404,12 +2558,12 @@ class PDFConverter(Converter):
         # since Tz is graphics-state and would otherwise leak into
         # whatever text is drawn next within this picture's own q/Q.
         hscale_pct = 100.0 * (text.size_x * sx) / (text.size_y * sy) if sy else 100.0
-        pdf_font = _standard_font_for(fonts.get(text.font_number), bold=False, italic=False)
+        pdf_font, text_op = self._pdf_text_run(text.text, fonts.get(text.font_number))
         x, y = to_pt(text.baseline_x, text.baseline_y)
         colour_op = _draw_rgb_op(text.colour, stroke=False) if text.colour is not None else "0 0 0 rg\n"
         self._content.append(
             f"{colour_op}BT {_fmt(hscale_pct)} Tz /{self._font_resource_name[pdf_font]} {_fmt(size_pt)} Tf "
-            f"{_fmt(x)} {_fmt(y)} Td {_pdf_str(text.text)} Tj ET\n"
+            f"{_fmt(x)} {_fmt(y)} Td {text_op} Tj ET\n"
         )
 
     def _draw_drawfile_jpeg(self, jpeg: DrawJPEG, to_pt, notes: list[str]) -> None:
@@ -2981,14 +3135,14 @@ class PDFConverter(Converter):
         if fill_rgb is None:
             return
         x, y = to_pt(record.unknown_values[0], record.unknown_values[1])
-        pdf_font = _standard_font_for(style["font_name"], bold=False, italic=False)
+        pdf_font, text_op = self._pdf_text_run(chr(char), style["font_name"])
         angle_rad = math.radians(style["text_angle"])
         cos_a, sin_a = math.cos(angle_rad), math.sin(angle_rad)
         colour_op = f"{_fmt(fill_rgb[0])} {_fmt(fill_rgb[1])} {_fmt(fill_rgb[2])} rg\n"
         self._content.append(
             f"{colour_op}BT /{self._font_resource_name[pdf_font]} {_fmt(font_size_pt)} Tf "
             f"{_fmt(cos_a)} {_fmt(sin_a)} {_fmt(-sin_a)} {_fmt(cos_a)} {_fmt(x)} {_fmt(y)} Tm "
-            f"{_pdf_str(chr(char))} Tj ET\n"
+            f"{text_op} Tj ET\n"
         )
 
     def _artworks_pdf_emit_invisible_text(self, record, style: dict, char: int, to_pt, scale: float) -> None:
@@ -3019,13 +3173,13 @@ class PDFConverter(Converter):
         if font_size_pt <= 0.1:
             return
         x, y = to_pt(record.unknown_values[0], record.unknown_values[1])
-        pdf_font = _standard_font_for(style["font_name"], bold=False, italic=False)
+        pdf_font, text_op = self._pdf_text_run(chr(char), style["font_name"])
         angle_rad = math.radians(style["text_angle"])
         cos_a, sin_a = math.cos(angle_rad), math.sin(angle_rad)
         self._content.append(
             f"BT 3 Tr /{self._font_resource_name[pdf_font]} {_fmt(font_size_pt)} Tf "
             f"{_fmt(cos_a)} {_fmt(sin_a)} {_fmt(-sin_a)} {_fmt(cos_a)} {_fmt(x)} {_fmt(y)} Tm "
-            f"{_pdf_str(chr(char))} Tj 0 Tr ET\n"
+            f"{text_op} Tj 0 Tr ET\n"
         )
 
     @staticmethod
@@ -3831,7 +3985,15 @@ class PDFConverter(Converter):
                 segment_width = _segment_width(tokens[idx + 1 :])
                 x = _tab_advance(x, tab_base_x, tok.style, right_edge, segment_width)
                 continue
-            font = choose_standard_font(tok.style)
+            display_text = tok.text.replace("\u00ad", "")
+            if not display_text:
+                continue
+            font, text_op = self._pdf_text_run(
+                display_text,
+                tok.style.font_style_name,
+                bool(tok.style.bold),
+                bool(tok.style.italic),
+            )
             size = (tok.style.font_size or _DEFAULT_FONT_SIZE_16THS) / 16.0
             parts.append(f"1 0 0 1 {_fmt(x)} {_fmt(y)} Tm\n")
             if font != current_font or size != current_size:
@@ -3860,7 +4022,7 @@ class PDFConverter(Converter):
                 current_colour_key = colour_key
             word_space = extra_space if tok.kind == "space" else 0.0
             parts.append(f"{_fmt(word_space)} Tw\n")
-            parts.append(f"{_pdf_str(tok.text)} Tj\n")
+            parts.append(f"{text_op} Tj\n")
             x += _approx_width(tok.text, tok.style) + (word_space if tok.kind == "space" else 0.0)
         parts.append("ET\n")
         self._content.append("".join(parts))

@@ -106,6 +106,31 @@ def test_legacy_discretionary_hyphen_is_invisible_and_does_not_split_words():
         "".join(item.text for item in paragraph.items if isinstance(item, Run))
         for paragraph in story.paragraphs
     ]
-    assert any("Flopticals" in text for text in texts)
-    assert any("understanding" in text for text in texts)
+    assert any("Flop\u00adticals" in text for text in texts)
+    assert any("under\u00adstanding" in text for text in texts)
     assert not any("21" in text or "23" in text for text in texts)
+
+
+def test_legacy_0x14_line_end_hyphen_rejoins_word_without_space_or_hyphen():
+    first_line = b"Tudor Mon\x14-" + b"\x00\x00"
+    story = parse_legacy_story(
+        build_legacy_story_blocks([first_line, b"archs and lic\x14-", b"ence"]),
+        0,
+    )
+    texts = [
+        "".join(item.text for item in paragraph.items if isinstance(item, Run))
+        for paragraph in story.paragraphs
+    ]
+    assert any("Tudor Mon\u00adarchs" in text for text in texts)
+    assert any("lic\u00adence" in text for text in texts)
+    assert not any("- " in text for text in texts)
+
+def test_legacy_embed_marker_reads_the_frame_tag():
+    data = b"\x13\x00\x00\x00" + struct.pack("<6I", 24, 1, 0, 757, 0, 0)
+    story = parse_legacy_story(build_legacy_story_blocks([data]), 0)
+    marks = [
+        item
+        for paragraph in story.paragraphs
+        for item in paragraph.items
+    ]
+    assert any(getattr(item, "embed_tag", None) == 757 for item in marks)

@@ -155,13 +155,16 @@ def _approx_width(text: str, style: Style) -> float:
         metrics_font = variants[(is_bold, is_italic)]
         total_per_mille = 0.0
         for ch in text:
+            if ch == "\u00ad":
+                continue
             per_mille = font_metrics.char_width_per_mille(metrics_font, ch)
             if per_mille is None:
                 break
             total_per_mille += per_mille
         else:
             return total_per_mille / 1000.0 * size
-    return len(text) * size * _AVERAGE_WIDTH_FACTOR.get(family, 0.5)
+    visible_chars = sum(1 for ch in text if ch != "\u00ad")
+    return visible_chars * size * _AVERAGE_WIDTH_FACTOR.get(family, 0.5)
 
 _DOCUMENT_CSS = """\
 @media print { .ro-page { margin: 0; box-shadow: none; page-break-after: always; } }
@@ -286,8 +289,27 @@ class PagedHTMLConverter(HTML5Converter):
         self.log.error("frame", "master frame not found for a master-linked frame")
         return frame
 
+    def _story_embedded_tags(self) -> set[int]:
+        cached = getattr(self, "_story_embed_tag_cache", None)
+        if cached is not None:
+            return cached
+        tags: set[int] = set()
+        for entry in self.document.dictionary:
+            if entry.type is not DictionaryEntryType.TEXT:
+                continue
+            try:
+                story = self.document.story(entry)
+            except Exception:  # noqa: BLE001 - malformed/unlinked entry
+                continue
+            for paragraph in story.paragraphs:
+                for item in paragraph.items:
+                    if isinstance(item, EmbedMark):
+                        tags.add(item.embed_tag)
+        self._story_embed_tag_cache = tags
+        return tags
+
     def _render_frame(self, frame: Frame, chapter: Chapter, page: PageGroup) -> str:
-        if frame.embed_tag:
+        if frame.embed_tag and frame.embed_tag in self._story_embedded_tags():
             # Anchored inline within a text story instead, at the
             # matching EmbedMark's own position (_render_embed) --
             # never drawn at its own raw position on the page in

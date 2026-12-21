@@ -563,6 +563,7 @@ def _decode_legacy_text_line(
             i = aligned + 4
             kind = word & 0xFF
             if kind == 3:
+                builder.text_buffer.append("\u00ad")
                 soft_hyphen_at_end = True
                 continue
             builder.flush_text()
@@ -585,19 +586,35 @@ def _decode_legacy_text_line(
             builder.current_items.append(TabMark())
             continue
         if byte == 0x13:
-            # Embedded-frame placeholder: six argument words follow.
-            i = _align_after_control(i) + 24
+            # Embedded-frame reference: a 24-byte record follows the
+            # aligned control prefix (length word, type word = 1, two
+            # unknown words, then the frame's embed tag at +12).
+            aligned = _align_after_control(i)
+            embed_tag = (
+                binary.u32(data, aligned + 12)
+                if aligned + 16 <= length
+                else 0
+            )
+            i = aligned + 24
             builder.flush_text()
             builder.current_items.append(
-                EmbedMark(embed_tag=0, style_slots=builder.style_slots)
+                EmbedMark(embed_tag=embed_tag, style_slots=builder.style_slots)
             )
             continue
         if byte == 0x14:
             # Special-character escape: the character byte follows
             # immediately, then the stream re-aligns to a word boundary.
+            # A hyphen here is Impression's discretionary line-break
+            # hyphen: record it as a soft hyphen so reflow can break the
+            # word (with a visible '-') or hide it if the word still fits.
             i += 1
             if i < length:
-                builder.text_buffer.append(encoding.decode_byte(data[i]))
+                if data[i] == 0x2D:
+                    builder.text_buffer.append("\u00ad")
+                    soft_hyphen_at_end = True
+                else:
+                    builder.text_buffer.append(encoding.decode_byte(data[i]))
+                    soft_hyphen_at_end = False
             i = _align_after_control(i)
             continue
         if byte == 0x15:
@@ -687,12 +704,13 @@ def parse_legacy_story(data: bytes, start_offset: int) -> Story:
             continue
 
         if (block_type & 0x05) == 0x05:
-            # Text-line blocks use bits in the type byte to mark the first
-            # line of a paragraph (0x80) and its trailing line (0x20).
-            first_line = bool(block_type & 0x80)
+            # The block type's 0x20 bit marks the trailing line of a
+            # paragraph.  (The high nibble also varies with per-line
+            # style/justification changes -- e.g. a style change inside a
+            # paragraph can set 0x80 -- so it must not be treated as a
+            # paragraph-start boundary; paragraphs are ended by the 0x20
+            # flag and the line's own CR controls.)
             trailing = bool(block_type & 0x20)
-            if first_line and (builder.current_items or builder.text_buffer):
-                builder.finish_paragraph()
             if len(body) >= 16:
                 # The first 16 bytes are line geometry (unused for plain-text
                 # extraction); the actual inline-coded text follows.

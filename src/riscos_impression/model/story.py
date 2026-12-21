@@ -24,7 +24,7 @@ flushing it first.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Union
+from typing import Optional, Union
 
 from riscos_impression import binary, encoding
 
@@ -79,7 +79,11 @@ class HeadingNumberMark:
 
 @dataclass(frozen=True)
 class TabMark:
-    pass
+    #: Explicit horizontal advance in millipoints, when the source stores a
+    #: fixed inter-piece gap (legacy CTRL_R records the editor's deliberate
+    #: column spacing, e.g. a table laid out by hand) rather than relying on
+    #: the style's tab ruler.  None selects the next tab stop as usual.
+    space: Optional[int] = None
 
 
 @dataclass(frozen=True)

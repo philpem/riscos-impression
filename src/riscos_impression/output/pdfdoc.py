@@ -794,12 +794,15 @@ def _triangular_cap_polygon(
 
 @dataclass
 class _Token:
-    kind: str  #: "word" | "space" | "tab" | "break" | "embed"
+    kind: str  #: "word" | "space" | "tab" | "hspace" | "break" | "embed"
     text: str
     style: Style
     #: Only set for kind="embed": the PictureFrame anchored inline at
     #: this point in the story; see _paragraph_tokens.
     embed_frame: Optional[Frame] = None
+    #: Only set for kind="hspace": explicit horizontal advance in points
+    #: (a legacy TabMark carrying its own measured gap).
+    hspace_pt: float = 0.0
 
 
 def _strip_trailing_space(line: list[_Token]) -> None:
@@ -837,7 +840,10 @@ def _segment_width(tokens: list["_Token"]) -> float:
     for tok in tokens:
         if tok.kind in ("tab", "break"):
             break
-        total += _approx_width(tok.text, tok.style)
+        if tok.kind == "hspace":
+            total += tok.hspace_pt
+        else:
+            total += _approx_width(tok.text, tok.style)
     return total
 
 
@@ -917,6 +923,11 @@ def _wrap_one_line(
             line.append(tok)
             segment_width = _segment_width(tokens[i + 1 :])
             x = _tab_advance(x, tab_base_x, tok.style, right_edge, segment_width)
+            i += 1
+            continue
+        if tok.kind == "hspace":
+            line.append(tok)
+            x += tok.hspace_pt
             i += 1
             continue
         width = _approx_width(tok.text, tok.style)
@@ -1404,7 +1415,17 @@ class PDFConverter(Converter):
             bx0, by0, bx1, by1 = own_box
             return ox0 <= bx0 and oy0 <= by0 and ox1 >= bx1 and oy1 >= by1
 
-        return [rect for frame, rect in cached if frame is not exclude and not fully_encloses(rect)]
+        # A frame stacked BEHIND the frame being laid out is covered by that
+        # frame's own opaque fill and does not affect the stored line breaks
+        # Impression produced; only same-level/foreground frames repel it.
+        exclude_level = getattr(exclude, "level", None)
+        return [
+            rect
+            for frame, rect in cached
+            if frame is not exclude
+            and (exclude_level is None or getattr(frame, "level", 0) >= exclude_level)
+            and not fully_encloses(rect)
+        ]
 
     def _story_embedded_tags(self) -> set[int]:
         """Every embed_tag actually referenced by a story's EmbedMark.
@@ -3559,7 +3580,10 @@ class PDFConverter(Converter):
             elif isinstance(item, HeadingNumberMark):
                 tokens.append(_Token("word", self._resolve_number_text(item.tag, dictionary_index), current_style))
             elif isinstance(item, TabMark):
-                tokens.append(_Token("tab", "", current_style))
+                if item.space is not None:
+                    tokens.append(_Token("hspace", "", current_style, hspace_pt=item.space / UNIT))
+                else:
+                    tokens.append(_Token("tab", "", current_style))
             elif isinstance(item, PageBreakMark):
                 tokens.append(_Token("break", "", current_style))
             elif isinstance(item, MergeMark):
@@ -3948,6 +3972,8 @@ class PDFConverter(Converter):
                     x = _tab_advance(
                         x, tab_base_x, tok.style, right_edge, _segment_width(tokens[idx + 1 :])
                     )
+                elif tok.kind == "hspace":
+                    x += tok.hspace_pt
                 else:
                     x += _approx_width(tok.text, tok.style)
             return x
@@ -3977,6 +4003,9 @@ class PDFConverter(Converter):
             if tok.kind == "tab":
                 segment_width = _segment_width(tokens[idx + 1 :])
                 x = _tab_advance(x, tab_base_x, tok.style, right_edge, segment_width)
+                continue
+            if tok.kind == "hspace":
+                x += tok.hspace_pt
                 continue
             display_text = tok.text.replace("\u00ad", "")
             if not display_text:

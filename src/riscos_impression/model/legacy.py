@@ -536,22 +536,21 @@ def _decode_legacy_text_line(
             i = _align_after_control(i)
             continue
         if byte in (0x07, 0x08):
-            # 0x07 applies and 0x08 removes a list of styles.  Each
-            # following word carries a style slot in its low byte; the
-            # remaining bits are an application counter in the original
-            # editor.  Rebuild a simple ordered stack from the slot numbers.
+            # 0x07/0x08 carry an active style list: each following word's
+            # low byte is a style slot and the remaining bits are an editor
+            # application counter.  The list is a wholesale replacement for
+            # the active stack (not an incremental push/pop), and its first
+            # entry is the style being closed/opened around the change (the
+            # lexer records it but text writers ignore it), so the slots that
+            # remain active are the words after the first.  This ordering is
+            # what lets 40/2/9/40 centre a heading (the later Centre wins
+            # over Heading's left alignment) while 11/11 or 12/7/12 carry
+            # the next style through to its duplicate trailing entry.
             i = _align_after_control(i)
             words, i = _read_zero_terminated_words(data, i)
-            styles = [word & 0xFF for word in words]
+            styles = [word & 0xFF for word in words[1:]]
             builder.flush_text()
-            if byte == 0x07:
-                for style in styles:
-                    if style not in builder.style_stack:
-                        builder.style_stack.append(style)
-            else:
-                for style in styles:
-                    if style in builder.style_stack:
-                        builder.style_stack.remove(style)
+            builder.style_stack = styles
             continue
         if byte == 0x0B:
             # Number/mark directive: the aligned word's low byte selects the
@@ -578,12 +577,17 @@ def _decode_legacy_text_line(
             soft_hyphen_at_end = False
             continue
         if byte == 0x12:
-            # Horizontal-space/tab run: skip its zero-terminated word list
-            # and represent the break as a tab in the linear story.
-            i = _align_after_control(i)
-            _words, i = _read_zero_terminated_words(data, i)
+            # Horizontal-space/tab run: the aligned first word is an explicit
+            # advance in millipoints (signed: negative kerns backward), which
+            # Impression uses to hand-position table columns when its editor
+            # has calculated the gaps from the real font metrics.  Preserve
+            # it as an explicit TabMark advance so reflow doesn't snap to a
+            # style ruler that may not have been used for that line.
+            aligned = _align_after_control(i)
+            words, i = _read_zero_terminated_words(data, aligned)
+            space = binary.s32(data, aligned) if words else 0
             builder.flush_text()
-            builder.current_items.append(TabMark())
+            builder.current_items.append(TabMark(space=space))
             continue
         if byte == 0x13:
             # Embedded-frame reference: a 24-byte record follows the

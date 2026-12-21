@@ -389,3 +389,17 @@ def test_tab_lands_on_declared_stop_via_an_in_flow_spacer():
     assert checkpoints(double_digit_row, "10", "External Dependencies", "7") == [113.4, 121.9, 396.8]
     assert ">External Dependencies<" in double_digit_row
     assert ">7<" in double_digit_row
+
+
+def test_explicit_hspace_tabmark_emits_fixed_inline_spacer():
+    document, chapter = _document_with_frames([])
+    converter = ScrollingHTMLConverter(document)
+    converter._dictionary_by_index = {}
+    style = _style(0, is_body_text=True, font_size=160)
+    html = converter._render_paragraph(
+        Paragraph(items=(Run(text="A", style_slots=()), TabMark(space=25000), Run(text="B", style_slots=()))),
+        0,
+        chapter,
+    )
+    assert "width:25.00pt" in html
+    assert ">A<" in html and ">B<" in html

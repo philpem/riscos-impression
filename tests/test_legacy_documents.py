@@ -10,7 +10,7 @@ from riscos_impression.io.reader import load_document
 from riscos_impression.model.dictionary import DictionaryEntryType
 from riscos_impression.model.frames import TextFrame
 from riscos_impression.model.legacy import parse_legacy_story
-from riscos_impression.model.story import Run
+from riscos_impression.model.story import Run, TabMark
 from tests.fixtures.legacy_builders import build_legacy_story_blocks, write_legacy_document
 
 
@@ -134,3 +134,92 @@ def test_legacy_embed_marker_reads_the_frame_tag():
         for item in paragraph.items
     ]
     assert any(getattr(item, "embed_tag", None) == 757 for item in marks)
+
+
+def _legacy_content_block(block_type: int, body: bytes, next_type: int = 0) -> bytes:
+    if len(body) % 4:
+        body += bytes(4 - (len(body) % 4))
+    total = 4 + len(body) + 4
+    header = (total << 8) | (block_type & 0xFF)
+    return (
+        struct.pack("<I", header)
+        + body
+        + struct.pack("<I", (header & 0xFFFFFF00) | (next_type & 0xFF))
+    )
+
+
+def _legacy_story_with_setup(setup_styles: list[int], lines: list[bytes]) -> bytes:
+    setup_body = struct.pack("<II", 0, 0)
+    for slot in setup_styles:
+        setup_body += struct.pack("<I", (0x100 << 8) | slot)
+    setup_body += struct.pack("<I", 0)
+    chunks = bytearray(_legacy_content_block(0x02, setup_body, next_type=0x05))
+    for index, line in enumerate(lines):
+        line_body = bytes(16) + line
+        last = index == len(lines) - 1
+        chunks += _legacy_content_block(
+            0x25,
+            line_body,
+            next_type=0x01 if last else 0x05,
+        )
+    chunks += _legacy_content_block(0x01, b"", next_type=0)
+    return bytes(chunks)
+
+
+def _legacy_style_control(prefix: bytes, code: int, slots: list[int]) -> bytes:
+    aligned = (len(prefix) + 4) & ~3
+    out = prefix + bytes([code]) + bytes(aligned - len(prefix) - 1)
+    for slot in slots:
+        out += struct.pack("<I", (0x4F2 << 8) | slot)
+    return out + struct.pack("<I", 0)
+
+
+def _legacy_hspace_control(prefix: bytes, millipoints: int) -> bytes:
+    aligned = (len(prefix) + 4) & ~3
+    out = prefix + b"\x12" + bytes(aligned - len(prefix) - 1)
+    return out + struct.pack("<i", millipoints) + struct.pack("<I", 0)
+
+
+def test_legacy_style_markers_replace_stack_and_skip_the_opening_slot():
+    # Real legacy content writes the style list as a complete replacement
+    # and starts it with the enclosing slot (which text writers ignore):
+    # 40/2/9/40 must leave 2/9/40 active so Centre wins over Heading's left
+    # alignment, and a one-slot 0x08 marker must clear that slot.
+    lines = [
+        _legacy_style_control(b"", 0x07, [40, 2, 9, 40]) + b"Heading\r",
+    ]
+    story = parse_legacy_story(
+        _legacy_story_with_setup([], lines),
+        0,
+    )
+    run = next(item for item in story.paragraphs[0].items if isinstance(item, Run))
+    assert run.text == "Heading"
+    assert run.style_slots == (2, 9, 40)
+
+    list_lines = [
+        _legacy_style_control(b"First\r", 0x07, [12, 7, 12]),
+        _legacy_style_control(b"Second\r", 0x08, [7]),
+        b"Third\r",
+    ]
+    story = parse_legacy_story(_legacy_story_with_setup([7], list_lines), 0)
+    runs = [
+        item
+        for paragraph in story.paragraphs
+        for item in paragraph.items
+        if isinstance(item, Run)
+    ]
+    assert [(run.text, run.style_slots) for run in runs] == [
+        ("First", (7,)),
+        ("Second", (7, 12)),
+        ("Third", ()),
+    ]
+
+
+def test_legacy_horizontal_space_control_preserves_explicit_advance():
+    line = _legacy_hspace_control(b"A", 95000) + b"B"
+    line = _legacy_hspace_control(line, -2500) + b"C\r"
+    story = parse_legacy_story(_legacy_story_with_setup([], [line]), 0)
+    items = story.paragraphs[0].items
+    tabs = [item for item in items if isinstance(item, TabMark)]
+    assert [tab.space for tab in tabs] == [95000, -2500]
+    assert [item.text for item in items if isinstance(item, Run)] == ["A", "B", "C"]

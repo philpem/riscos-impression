@@ -646,7 +646,10 @@ class PagedHTMLConverter(HTML5Converter):
             elif isinstance(item, EmbedMark):
                 embed_height += self._embed_height_pt(item.embed_tag, chapter)
             elif isinstance(item, TabMark):
-                x += 36.0  # a default tab pitch estimate, matching pdfdoc.py's own fallback
+                if item.space is not None:
+                    x += item.space / UNIT
+                else:
+                    x += 36.0  # a default tab pitch estimate, matching pdfdoc.py's own fallback
             elif isinstance(item, (PageNumberMark, ChapterNumberMark, HeadingNumberMark)):
                 x += _approx_width("0000", para_style)
 
@@ -709,7 +712,7 @@ class PagedHTMLConverter(HTML5Converter):
         if para_style.alignment in (1, 2):
             # Ignore an editor-inserted leading tab when aligning the
             # visible text (matching pdfdoc.py's renderer).
-            while items and isinstance(items[0], TabMark):
+            while items and isinstance(items[0], TabMark) and items[0].space is None:
                 items = items[1:]
         props = paragraph_css_properties(para_style, max_width_pt=content_width_pt)
         if is_continuation:
@@ -766,9 +769,11 @@ class PagedHTMLConverter(HTML5Converter):
             total = 0.0
             style = base_style
             for later in items[start_index:]:
-                if isinstance(later, TabMark):
+                if isinstance(later, TabMark) and later.space is None:
                     break
-                if isinstance(later, Run):
+                if isinstance(later, TabMark):
+                    total += later.space / UNIT
+                elif isinstance(later, Run):
                     style = self.resolve_style(later.style_slots)
                     total += _approx_width(later.text, style)
                 elif isinstance(later, PageNumberMark):
@@ -796,6 +801,15 @@ class PagedHTMLConverter(HTML5Converter):
                 append_measured(str(self._chapter_number))
             elif isinstance(item, HeadingNumberMark):
                 append_measured(self._resolve_number_text(item.tag, dictionary_index))
+            elif isinstance(item, TabMark) and item.space is not None:
+                # Legacy explicit horizontal advance (measured by Impression
+                # for a hand-laid table row): emit it as an inline spacer and
+                # keep the cursor in step rather than snapping to a ruler.
+                flush()
+                advance = item.space / UNIT
+                if advance > 0.005:
+                    spans.append(f'<span style="display:inline-block;width:{advance:.2f}pt"></span>')
+                cursor_pt += advance
             elif isinstance(item, TabMark):
                 # HTML collapses whitespace by default, so a literal
                 # tab character (the previous approach here) renders as

@@ -446,6 +446,21 @@ def test_tab_positions_text_at_the_styles_own_tab_stop_not_a_literal_tab_charact
     assert ">Issue F<" in html
 
 
+def test_explicit_hspace_tabmark_emits_fixed_inline_spacer():
+    document = _document(styles=[_style(0, is_body_text=True, font_size=160)])
+    converter = PagedHTMLConverter(document, export_pdf=False)
+    style = _style(0, is_body_text=True, font_size=160)
+    html = converter._render_items(
+        (Run(text="A", style_slots=()), TabMark(space=25000), Run(text="B", style_slots=())),
+        0,
+        None,
+        style,
+        200.0,
+    )
+    assert "width:25.00pt" in html
+    assert ">A<" in html and ">B<" in html
+
+
 def test_tab_jumps_to_the_first_stop_past_the_current_cursor_position():
     # Regression test: the user reported PCI_Spec's title block
     # ("Distribution:", "Title:", "Issue:", ...) landing its own values

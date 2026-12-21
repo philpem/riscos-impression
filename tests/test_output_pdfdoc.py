@@ -1254,6 +1254,110 @@ def test_centre_and_right_tabs_keep_a_short_line_together(tmp_path):
     assert not any("overflowed" in e.message for e in converter.log.entries)
 
 
+def test_explicit_hspace_token_advances_by_measured_distance(tmp_path):
+    """A legacy CTRL_R record carries an explicit measured advance for
+    hand-positioned table cells; TabMark(space=...) must keep that gap
+    instead of snapping to a style's tab ruler."""
+    document, PDFConverter = _document_with_one_text_frame()
+    body = document.styles[0]
+    story = Story(
+        frame_chain=(),
+        paragraphs=(
+            Paragraph(
+                items=(
+                    Run(text="A", style_slots=()),
+                    TabMark(space=25000),
+                    Run(text="B", style_slots=()),
+                )
+            ),
+        ),
+    )
+    document.story = lambda entry: story  # noqa: ARG005 - test stub
+
+    converter = PDFConverter(document)
+    out = tmp_path / "out.pdf"
+    converter.convert(out)
+    data = out.read_bytes()
+
+    def x_of(word: str) -> float:
+        idx = data.find(f"({word}) Tj".encode("latin-1"))
+        assert idx != -1
+        tm_idx = data.rfind(b"Tm", 0, idx)
+        line_start = data.rfind(b"\n", 0, tm_idx) + 1
+        return float(data[line_start:tm_idx].split()[4])
+
+    assert x_of("B") - x_of("A") == pytest.approx(
+        _approx_width("A", body) + 25.0, abs=0.15
+    )
+
+    converter = PDFConverter(document)
+    converter.begin_document()
+    chapter = Chapter(section=_section(), offset=0, master_page_1=None, master_page_2=None, pages=())
+    paragraph = Paragraph(
+        items=(
+            Run(text="A", style_slots=()),
+            TabMark(space=-2500),
+            Run(text="B", style_slots=()),
+        )
+    )
+    tokens, _para_style = converter._paragraph_tokens(
+        paragraph, dictionary_index=0, body_style=body, chapter=chapter
+    )
+    assert tokens[1].kind == "hspace"
+    assert tokens[1].hspace_pt == -2.5
+
+
+def test_repel_ignores_an_obstacle_stacked_behind_the_text_frame(tmp_path):
+    """A repelling frame behind the frame being laid out is covered by the
+    text frame's own fill and must not narrow its lines: stored line breaks
+    confirm the original layout ignored it."""
+    from riscos_impression.output.pdfdoc import PDFConverter
+
+    body = _style(0, is_body_text=True, font_size=160)
+    behind = _picture(
+        x0=0, y0=0, x1=30000, y1=100000,
+        exx0=0, exy0=0, exx1=30000, exy1=100000,
+        repel=True, dictionary_index=1, level=0,
+    )
+    text_frame = _frame(
+        x0=0, y0=0, x1=100000, y1=100000,
+        filled=True, dictionary_index=0, level=1,
+    )
+    page = PageGroup(
+        page=Page(x0=0, y0=0, x1=100000, y1=150000, bleed=0, master_page_name=""),
+        offset=1000,
+        records=(_frame_record(1008, behind), _frame_record(1108, text_frame)),
+    )
+    header = _header(mainpages2=900, masterpages1=50, contents2=100000)
+    section = _section(create_number=1, master_page_index=0)
+    master_page = PageGroup(
+        page=Page(x0=0, y0=0, x1=100000, y1=150000, bleed=0, master_page_name=""),
+        offset=100,
+        records=(),
+    )
+    chapter = Chapter(
+        section=section, offset=900, master_page_1=master_page, master_page_2=None, pages=(page,)
+    )
+    document = _document(
+        chapters=[chapter], master_pages=[master_page], styles=[body], header=header
+    )
+    document.dictionary.append(DictionaryEntry(index=0, type=DictionaryEntryType.TEXT, id=0, types=0))
+    story = Story(frame_chain=(), paragraphs=(Paragraph(items=(Run(text="Hello", style_slots=()),)),))
+    document.story = lambda entry: story  # noqa: ARG005 - test stub
+
+    converter = PDFConverter(document)
+    out = tmp_path / "out.pdf"
+    converter.convert(out)
+    data = out.read_bytes()
+
+    idx = data.find(b"(Hello) Tj")
+    assert idx != -1
+    tm_idx = data.rfind(b"Tm", 0, idx)
+    line_start = data.rfind(b"\n", 0, tm_idx) + 1
+    x = float(data[line_start:tm_idx].split()[4])
+    assert x < 10.0  # not pushed right past the hidden 30pt obstacle
+
+
 def test_embed_frame_map_finds_a_frame_by_its_embed_tag():
     from riscos_impression.output.pdfdoc import PDFConverter
 

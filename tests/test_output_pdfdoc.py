@@ -1,3 +1,4 @@
+import dataclasses
 import re
 
 import pytest
@@ -3631,3 +3632,33 @@ def test_final_overflow_line_is_placed_within_descender_allowance(tmp_path):
     assert "(hello) Tj" in content
     assert "(world) Tj" in content
     assert not any("overflowed" in e.message for e in converter.log.entries)
+
+
+def test_master_page_furniture_does_not_repel_local_text():
+    from riscos_impression.output.pdfdoc import PDFConverter
+
+    body = _style(0, is_body_text=True, font_size=160)
+    frame = _frame(
+        x0=72441, y0=72487, x1=543873, y1=810474, dictionary_index=0, repel=True
+    )
+    page = PageGroup(
+        page=Page(x0=10000, y0=0, x1=605275, y1=851889, bleed=0, master_page_name=""),
+        offset=1000,
+        records=(_frame_record(1008, frame),),
+    )
+    master_frame = _frame(
+        x0=46400, y0=0, x1=568800, y1=851889, repel=True, filled=True, level=0
+    )
+    master = PageGroup(
+        page=Page(x0=10000, y0=0, x1=605275, y1=851889, bleed=0, master_page_name=""),
+        offset=100,
+        records=(_frame_record(108, master_frame),),
+    )
+    page = dataclasses.replace(page, master_page=master)
+    converter = PDFConverter(_document(styles=[body]))
+    converter.begin_document()
+    converter._repel_obstacles = {}
+    rects = converter._repel_obstacles_for_page(
+        page, exclude=frame, own_box=(72.441, 72.487, 543.873, 810.474)
+    )
+    assert rects == []

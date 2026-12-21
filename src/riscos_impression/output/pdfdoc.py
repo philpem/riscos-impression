@@ -1425,22 +1425,22 @@ class PDFConverter(Converter):
         cached = self._repel_obstacles.get(id(page))
         if cached is None:
             default_origin = (page.page.x0 + page.page.bleed, page.page.y0 + page.page.bleed)
-            pairs: list[tuple[Frame, tuple[float, float, float, float]]] = []
+            pairs: list[tuple[Frame, tuple[float, float, float, float], bool]] = []
 
-            def add(frame: Frame) -> None:
+            def add(frame: Frame, *, master_furniture: bool = False) -> None:
                 if not frame.repel:
                     return
                 appearance, (ox, oy) = self._frame_appearance_and_origin(frame, page, default_origin)
                 if isinstance(appearance, PictureFrame) and appearance.boundary:
                     for rect in _boundary_repel_rects(appearance, appearance.boundary, ox, oy):
-                        pairs.append((frame, rect))
+                        pairs.append((frame, rect, master_furniture))
                     return
                 x0 = (appearance.exx0 - ox) / UNIT
                 y0 = (appearance.exy0 - oy) / UNIT
                 x1 = (appearance.exx1 - ox) / UNIT
                 y1 = (appearance.exy1 - oy) / UNIT
                 if x1 > x0 and y1 > y0:
-                    pairs.append((frame, (x0, y0, x1, y1)))
+                    pairs.append((frame, (x0, y0, x1, y1), master_furniture))
 
             for frame in page.frames:
                 add(frame)
@@ -1448,7 +1448,7 @@ class PDFConverter(Converter):
                 linked_indices = {f.master_index for f in page.frames if f.master}
                 for mframe in page.master_page.frames:
                     if mframe.master_index not in linked_indices:
-                        add(mframe)
+                        add(mframe, master_furniture=True)
 
             cached = pairs
             self._repel_obstacles[id(page)] = cached
@@ -1466,8 +1466,9 @@ class PDFConverter(Converter):
         exclude_level = getattr(exclude, "level", None)
         return [
             rect
-            for frame, rect in cached
-            if frame is not exclude
+            for frame, rect, master_furniture in cached
+            if not master_furniture
+            and frame is not exclude
             and (exclude_level is None or getattr(frame, "level", 0) >= exclude_level)
             and not fully_encloses(rect)
         ]

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Optional
 
 from riscos_impression import binary
 
@@ -23,6 +24,23 @@ def strip_riscos_suffix(name: str) -> str:
     if "," in name:
         return name.rsplit(",", 1)[0]
     return name
+
+
+def text_chunk_length(raw_length: int, remaining: int) -> Optional[int]:
+    """Decode a textchunkstr length word and check it fits *remaining* bytes.
+
+    The documented field is a 32-bit total length, but real directory-mode
+    documents have been seen with non-zero bits in the top byte of the first
+    chunk's length word (for example ``0x4000476c`` where the next chunk
+    begins 18284 bytes later).  Fall back to the low 24 bits when the full
+    word is implausibly large, matching the 24-bit length convention used by
+    the legacy content-block headers.
+    """
+    candidates = (raw_length, raw_length & 0x00FFFFFF)
+    for length in candidates:
+        if 8 <= length <= remaining:
+            return length
+    return None
 
 
 def resolve_riscos_entry(
@@ -112,10 +130,10 @@ class DocumentSource:
         data = resolve_riscos_entry(directory, "Text").read_bytes()
         pos = 0
         while pos + TEXT_CHUNK_HEADER_SIZE <= len(data):
-            length = binary.u32(data, pos)
-            found_id = binary.u32(data, pos + 4)
-            if length == 0:
+            length = text_chunk_length(binary.u32(data, pos), len(data) - pos)
+            if length is None:
                 break
+            found_id = binary.u32(data, pos + 4)
             if found_id == chunk_id:
                 return data[pos + TEXT_CHUNK_HEADER_SIZE : pos + length]
             pos += length

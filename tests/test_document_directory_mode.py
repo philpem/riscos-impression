@@ -138,3 +138,23 @@ def test_directory_mode_accepts_riscos_case_and_comma_suffixes(tmp_path):
 
     assert document.story_bytes(text_entry) == chunk_content
     assert document.picture_bytes(picture_entry) == b"picture bytes go here"
+
+
+def test_text_chunk_length_accepts_high_bits_in_length_word(tmp_path):
+    """Some real documents carry flag bits in the top byte of a Text chunk's
+    length word (observed as 0x4000476c for a 18284-byte chunk); the low 24
+    bits still give the correct chunk extent."""
+    doc_dir = tmp_path / "MyDoc"
+    doc_dir.mkdir()
+    (doc_dir / "!DocData").write_bytes(_build_directory_mode_docdata())
+    chapter_dir = doc_dir / "Chapter42"
+    chapter_dir.mkdir()
+
+    chunk_content = b"Chunk with a flagged length word."
+    total_length = 8 + len(chunk_content)
+    chunk = struct.pack("<II", total_length | 0x40000000, 5) + chunk_content
+    (chapter_dir / "Text").write_bytes(chunk)
+
+    document = load_document(doc_dir)
+    text_entry = document.dictionary[2]
+    assert document.story_bytes(text_entry) == chunk_content

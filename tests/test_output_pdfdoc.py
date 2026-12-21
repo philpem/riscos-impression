@@ -6,7 +6,7 @@ from riscos_impression.model.colours import Colour, ColourModel
 from riscos_impression.model.dictionary import DictionaryEntry, DictionaryEntryType
 from riscos_impression.model.document_tree import Chapter, PageGroup
 from riscos_impression.model.frames import Page
-from riscos_impression.model.story import EmbedMark, PageBreakMark, Paragraph, Run, Story, TabMark
+from riscos_impression.model.story import EmbedMark, PageBreakMark, PageNumberMark, Paragraph, Run, Story, TabMark
 from riscos_impression.model.styles import TabStop
 from riscos_impression.output.pdfdoc import (
     STANDARD_FONTS,
@@ -1223,6 +1223,25 @@ def test_continuing_paragraph_final_line_is_marked_justified():
             {1: []},
         )
         assert assignments[1][0][5] is expected
+
+
+def test_page_number_mark_uses_its_own_right_align_style():
+    from riscos_impression.output.pdfdoc import PDFConverter
+
+    document, Converter = _document_with_one_text_frame()
+    document.styles.append(_style(20, font_size=192))
+    document.styles.append(_style(5, alignment=2, paragraph_apply=True))
+    converter = Converter(document)
+    converter.begin_document()
+    chapter = Chapter(section=_section(), offset=0, master_page_1=None, master_page_2=None, pages=())
+    paragraph = Paragraph(items=(PageNumberMark(style_slots=(20, 5)),))
+
+    tokens, para_style = converter._paragraph_tokens(
+        paragraph, dictionary_index=0, body_style=document.styles[0], chapter=chapter
+    )
+    assert para_style.alignment == 2
+    assert tokens[-1].style.alignment == 2
+    assert tokens[-1].style.font_size == 192
 
 
 def test_paragraph_tokens_leading_mark_uses_the_paragraphs_own_style():

@@ -10,7 +10,7 @@ from riscos_impression.io.reader import load_document
 from riscos_impression.model.dictionary import DictionaryEntryType
 from riscos_impression.model.frames import TextFrame
 from riscos_impression.model.legacy import parse_legacy_story
-from riscos_impression.model.story import Run, TabMark
+from riscos_impression.model.story import PageNumberMark, Run, TabMark
 from tests.fixtures.legacy_builders import build_legacy_story_blocks, write_legacy_document
 
 
@@ -251,3 +251,16 @@ def test_legacy_trailing_paragraph_is_not_marked_continued():
     )
     story = parse_legacy_story(data, 0)
     assert story.paragraphs[-1].continues is False
+
+
+def _legacy_page_number_control(prefix: bytes) -> bytes:
+    aligned = (len(prefix) + 4) & ~3
+    out = prefix + b"\x0b" + bytes(aligned - len(prefix) - 1)
+    return out + struct.pack("<I", 1)
+
+
+def test_legacy_page_number_mark_keeps_frame_setup_styles():
+    line = _legacy_page_number_control(b"") + b"\r"
+    story = parse_legacy_story(_legacy_story_with_setup([20, 5], [line]), 0)
+    items = story.paragraphs[0].items
+    assert items == (PageNumberMark(style_slots=(20, 5)),)

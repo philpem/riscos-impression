@@ -64,17 +64,20 @@ class Run:
 
 @dataclass(frozen=True)
 class PageNumberMark:
-    pass
+    #: Active style stack at the marker, so a number-only frame (such as a
+    #: right-aligned page number) keeps its frame setup styles.
+    style_slots: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
 class ChapterNumberMark:
-    pass
+    style_slots: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
 class HeadingNumberMark:
     tag: int
+    style_slots: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -199,13 +202,22 @@ def _decode_text_line(data: bytes, payload_start: int, line_end: int, builder: _
             kind = code & 0xFF
             if kind == KPAGE:
                 builder.flush_text()
-                builder.current_items.append(PageNumberMark())
+                builder.current_items.append(
+                    PageNumberMark(style_slots=tuple(builder.style_stack))
+                )
             elif kind == KCHAP:
                 builder.flush_text()
-                builder.current_items.append(ChapterNumberMark())
+                builder.current_items.append(
+                    ChapterNumberMark(style_slots=tuple(builder.style_stack))
+                )
             elif kind == KNUMBER:
                 builder.flush_text()
-                builder.current_items.append(HeadingNumberMark(tag=(code >> 8) & 0xFFFFFF))
+                builder.current_items.append(
+                    HeadingNumberMark(
+                        tag=(code >> 8) & 0xFFFFFF,
+                        style_slots=tuple(builder.style_stack),
+                    )
+                )
 
         elif c == CTRL_M:
             builder.flush_text()

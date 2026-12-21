@@ -575,6 +575,15 @@ class PagedHTMLConverter(HTML5Converter):
             first_style_slots = next(
                 (item.style_slots for item in paragraph.items if isinstance(item, (Run, EmbedMark))), None
             )
+            if first_style_slots is None:
+                first_style_slots = next(
+                    (
+                        item.style_slots
+                        for item in paragraph.items
+                        if isinstance(item, (PageNumberMark, ChapterNumberMark, HeadingNumberMark))
+                    ),
+                    None,
+                )
             para_style = self.resolve_style(first_style_slots) if first_style_slots is not None else body_style
             slice_items: list = []
             is_continuation = False
@@ -689,6 +698,15 @@ class PagedHTMLConverter(HTML5Converter):
         first_style_slots = next(
             (item.style_slots for item in paragraph.items if isinstance(item, (Run, EmbedMark))), None
         )
+        if first_style_slots is None:
+            first_style_slots = next(
+                (
+                    item.style_slots
+                    for item in paragraph.items
+                    if isinstance(item, (PageNumberMark, ChapterNumberMark, HeadingNumberMark))
+                ),
+                None,
+            )
         para_style = self.resolve_style(first_style_slots) if first_style_slots is not None else self.resolve_style([])
         return self._render_items(paragraph.items, dictionary_index, chapter, para_style, content_width_pt)
 
@@ -796,10 +814,25 @@ class PagedHTMLConverter(HTML5Converter):
                     current_style = style
                 append_measured(item.text)
             elif isinstance(item, PageNumberMark):
+                if item.style_slots:
+                    style = self.resolve_style(item.style_slots)
+                    if style != current_style:
+                        flush()
+                        current_style = style
                 append_measured(str(self._page_number))
             elif isinstance(item, ChapterNumberMark):
+                if item.style_slots:
+                    style = self.resolve_style(item.style_slots)
+                    if style != current_style:
+                        flush()
+                        current_style = style
                 append_measured(str(self._chapter_number))
             elif isinstance(item, HeadingNumberMark):
+                if item.style_slots:
+                    style = self.resolve_style(item.style_slots)
+                    if style != current_style:
+                        flush()
+                        current_style = style
                 append_measured(self._resolve_number_text(item.tag, dictionary_index))
             elif isinstance(item, TabMark) and item.space is not None:
                 # Legacy explicit horizontal advance (measured by Impression

@@ -577,12 +577,19 @@ def _decode_legacy_text_line(
                 continue
             builder.flush_text()
             if kind == 1:
-                builder.current_items.append(PageNumberMark())
+                builder.current_items.append(
+                    PageNumberMark(style_slots=builder.style_slots)
+                )
             elif kind == 2:
-                builder.current_items.append(ChapterNumberMark())
+                builder.current_items.append(
+                    ChapterNumberMark(style_slots=builder.style_slots)
+                )
             elif kind == 4:
                 builder.current_items.append(
-                    HeadingNumberMark(tag=(word >> 8) & 0xFFFFFF)
+                    HeadingNumberMark(
+                        tag=(word >> 8) & 0xFFFFFF,
+                        style_slots=builder.style_slots,
+                    )
                 )
             soft_hyphen_at_end = False
             continue

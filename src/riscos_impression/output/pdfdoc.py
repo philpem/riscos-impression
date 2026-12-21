@@ -3585,6 +3585,15 @@ class PDFConverter(Converter):
         first_style_slots = next(
             (item.style_slots for item in paragraph.items if isinstance(item, (Run, EmbedMark))), None
         )
+        if first_style_slots is None:
+            first_style_slots = next(
+                (
+                    item.style_slots
+                    for item in paragraph.items
+                    if isinstance(item, (PageNumberMark, ChapterNumberMark, HeadingNumberMark))
+                ),
+                None,
+            )
         current_style = self.resolve_style(first_style_slots) if first_style_slots is not None else body_style
         for item in paragraph.items:
             if isinstance(item, Run):
@@ -3594,10 +3603,16 @@ class PDFConverter(Converter):
                         continue
                     tokens.append(_Token("space" if chunk.isspace() else "word", chunk, current_style))
             elif isinstance(item, PageNumberMark):
+                if item.style_slots:
+                    current_style = self.resolve_style(item.style_slots)
                 tokens.append(_Token("word", str(self._page_number), current_style))
             elif isinstance(item, ChapterNumberMark):
+                if item.style_slots:
+                    current_style = self.resolve_style(item.style_slots)
                 tokens.append(_Token("word", str(self._chapter_number), current_style))
             elif isinstance(item, HeadingNumberMark):
+                if item.style_slots:
+                    current_style = self.resolve_style(item.style_slots)
                 tokens.append(_Token("word", self._resolve_number_text(item.tag, dictionary_index), current_style))
             elif isinstance(item, TabMark):
                 if item.space is not None:

@@ -102,6 +102,26 @@ def test_short_legacy_picture_requires_unambiguous_chapter(tmp_path, candidate_c
     assert resolver.read_content(2, 0) == text
     entry, = log.entries
     assert "40 of 96 bytes" in entry.message
+@pytest.mark.parametrize("markers", [1, 2])
+def test_legacy_empty_mapping_entry_preserves_content_indices(tmp_path, markers):
+    from riscos_impression.io.legacy import _build_directory_content_resolver
+    from riscos_impression.io.source import DocumentSource
+    from riscos_impression.model.legacy import parse_legacy_header
+
+    root = write_legacy_document(tmp_path / "LegacyDoc", empty_mapping_markers=markers)
+    # A real master directory means the synthetic empty master signature
+    # cannot satisfy the extra mapping entry.
+    (root / "MasterChap").mkdir()
+    (root / "MasterChap" / "Text").write_bytes(struct.pack("<II4s", 12, 42, b"test"))
+
+    source = DocumentSource.open(root)
+    header = parse_legacy_header(source.docdata)
+    resolver = _build_directory_content_resolver(source, source.docdata, header)
+
+    content_index = markers + 1
+    assert resolver.content_offsets[:-1] == [header.content] * (content_index + 1)
+    assert resolver.read_content(content_index, 0) == (root / "Chapter1" / "Text").read_bytes()[8:]
+    assert load_document(root).dictionary
 
 
 def test_legacy_document_loads_from_riscos_suffixed_extraction_tree(tmp_path):

@@ -3841,7 +3841,11 @@ class PDFConverter(Converter):
             right_indent_is_delta = para_style.right_indent_is_delta
 
             def resolve_right_edge(cx0: float, cx1: float) -> float:
-                return (cx0 + right_indent_pt) if right_indent_is_delta else (cx1 - right_indent_pt)
+                # A ruler can outlive a frame resize or flow into a narrower
+                # column. Keep the line within the same frame that clips it.
+                if right_indent_is_delta:
+                    return min(cx1, cx0 + right_indent_pt)
+                return cx1 - right_indent_pt
             line_height = _line_height_pt(para_style)
             # An inline picture in a paragraph of its own already consumes
             # its own real height; Impression does not add the paragraph's

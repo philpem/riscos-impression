@@ -1082,6 +1082,24 @@ def test_positive_right_indent_is_an_offset_from_the_frames_own_left_edge(tmp_pa
     assert not converter.log.has_errors()
 
 
+@pytest.mark.parametrize(("right_indent_raw", "expected_edge"), [(239040, 281.2), (200000, 255.2)])
+def test_positive_right_indent_is_bounded_by_each_text_frame(right_indent_raw, expected_edge):
+    from riscos_impression.output.pdfdoc import PDFConverter
+
+    body = _style(0, is_body_text=True, font_size=160)
+    column = _style(1, font_size=160, alignment=3, right_indent_raw=right_indent_raw, paragraph_apply=True)
+    converter = PDFConverter(_document(styles=[body, column]))
+    paragraphs = (
+        Paragraph(items=(Run(text="One two three four five six seven eight nine ten " * 4, style_slots=(1,)),)),
+    )
+    lines = converter._flow_paragraphs_into_containers(
+        paragraphs, 0, [(0, 0, 55.2, 20.0, 281.2, 500.0)], None
+    )[0]
+
+    assert len(lines) > 1
+    assert all(line[3] == pytest.approx(expected_edge) for line in lines)
+
+
 def test_positive_right_indent_combines_correctly_with_a_real_left_indent(tmp_path):
     """Regression test: a real document's title-block style (PCI_Spec)
     has BOTH a large left_indent (a label column, ~113pt in) and a

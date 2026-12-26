@@ -831,6 +831,27 @@ def test_first_line_baseline_uses_ascent_not_full_line_height(tmp_path):
     assert f"1 0 0 1 0 {_fmt(expected_y)} Tm".encode("latin-1") in data
 
 
+@pytest.mark.parametrize(("width", "large_on_first_line"), [(500.0, True), (50.0, False)])
+def test_first_line_baseline_accounts_for_taller_runs(width, large_on_first_line):
+    from riscos_impression.output.pdfdoc import PDFConverter, _ascent_pt
+
+    body = _style(0, is_body_text=True, font_size=384)
+    display = _style(1, font_size=576)
+    converter = PDFConverter(_document(styles=[body, display]))
+    paragraphs = (Paragraph(items=(
+        Run(text="From ", style_slots=()),
+        Run(text="Heading", style_slots=(1,)),
+    )),)
+    lines = converter._flow_paragraphs_into_containers(
+        paragraphs, 0, [(0, 0, 0.0, 0.0, width, 200.0)], None
+    )[0]
+
+    first = lines[0]
+    assert any(token.text == "Heading" for token in first[0]) is large_on_first_line
+    tallest = display if large_on_first_line else body
+    assert first[4] == pytest.approx(200.0 - _ascent_pt(tallest))
+
+
 def test_render_line_applies_font_aspect_ratio_via_tz(tmp_path):
     # Regression test: the user reported a real document's own table
     # header, styled with a 140%-ish font_aspect_ratio, rendering with
@@ -1080,6 +1101,24 @@ def test_positive_right_indent_is_an_offset_from_the_frames_own_left_edge(tmp_pa
     assert len(set(ys)) == 1
     assert "(AfterIt) Tj" in content
     assert not converter.log.has_errors()
+
+
+@pytest.mark.parametrize(("right_indent_raw", "expected_edge"), [(239040, 281.2), (200000, 255.2)])
+def test_positive_right_indent_is_bounded_by_each_text_frame(right_indent_raw, expected_edge):
+    from riscos_impression.output.pdfdoc import PDFConverter
+
+    body = _style(0, is_body_text=True, font_size=160)
+    column = _style(1, font_size=160, alignment=3, right_indent_raw=right_indent_raw, paragraph_apply=True)
+    converter = PDFConverter(_document(styles=[body, column]))
+    paragraphs = (
+        Paragraph(items=(Run(text="One two three four five six seven eight nine ten " * 4, style_slots=(1,)),)),
+    )
+    lines = converter._flow_paragraphs_into_containers(
+        paragraphs, 0, [(0, 0, 55.2, 20.0, 281.2, 500.0)], None
+    )[0]
+
+    assert len(lines) > 1
+    assert all(line[3] == pytest.approx(expected_edge) for line in lines)
 
 
 def test_positive_right_indent_combines_correctly_with_a_real_left_indent(tmp_path):

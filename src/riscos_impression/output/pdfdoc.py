@@ -3841,7 +3841,11 @@ class PDFConverter(Converter):
             right_indent_is_delta = para_style.right_indent_is_delta
 
             def resolve_right_edge(cx0: float, cx1: float) -> float:
-                return (cx0 + right_indent_pt) if right_indent_is_delta else (cx1 - right_indent_pt)
+                # A ruler can outlive a frame resize or flow into a narrower
+                # column. Keep the line within the same frame that clips it.
+                if right_indent_is_delta:
+                    return min(cx1, cx0 + right_indent_pt)
+                return cx1 - right_indent_pt
             line_height = _line_height_pt(para_style)
             # An inline picture in a paragraph of its own already consumes
             # its own real height; Impression does not add the paragraph's
@@ -3961,29 +3965,12 @@ class PDFConverter(Converter):
                     tokens = tokens[1:]
                     continue
 
-                # The very first line dropped into a fresh container
-                # only needs to clear its own font ascent below the
-                # box's top edge, not a full line_height (that figure
-                # includes descent/leading, which belongs *between*
-                # lines, not above the first one) -- see _ascent_pt.
-                drop = _ascent_pt(para_style) if first_line_pending else line_height
-                line_top = y_cursor
-                line_bottom = y_cursor - drop
-                # A final line whose baseline sits at/just below the frame's
-                # bottom edge is still usable when its descenders remain within
-                # the frame's own descent allowance (and the page gap below).
-                # Impression stores/renders that last line rather than dropping
-                # it; rejecting it at the baseline edge clips a line whose
-                # ascenders are still inside the frame.
-                if line_bottom < cy0 - _descent_pt(para_style) - 0.5:
-                    if not advance_container():
-                        self.log.best_effort(
-                            "story",
-                            "text overflowed the available frame(s) and was clipped",
-                            location=f"dictionary entry {dictionary_index}",
-                        )
-                        return assignments
-                    continue
+                # The first line starts an ascent below the frame top.
+                # Subsequent baselines advance by the paragraph's leading.
+                paragraph_ascent = _ascent_pt(para_style)
+                drop = paragraph_ascent if first_line_pending else line_height
+                # Preserve the allowance for the last line's descenders.
+                lowest_baseline = cy0 - _descent_pt(para_style) - 0.5
 
                 indent = (left_indent + first_indent) if is_first_line else left_indent
                 line_start = cx0 + indent
@@ -4010,25 +3997,54 @@ class PDFConverter(Converter):
                         right_edge = cx1
                     else:
                         line_start, right_edge = cx0, cx1
+                start_x, end_x = line_start, right_edge
                 obstacles = obstacles_by_key.get(key)
-                if obstacles:
-                    # Use the line's actual glyph extent (baseline up through
-                    # its ascent), not the full leading band up to the
-                    # previous baseline: otherwise a picture just below a
-                    # line's baseline or just above its ascender falsely
-                    # repels the line even though no ink overlaps it.
-                    band_top = min(line_top, line_bottom + _ascent_pt(para_style))
-                    line_start, right_edge = _narrow_for_obstacles(
-                        line_start, right_edge, band_top, line_bottom, obstacles
+                while True:
+                    line_bottom = y_cursor - drop
+                    if line_bottom < lowest_baseline:
+                        break
+                    line_start, right_edge = start_x, end_x
+                    if obstacles:
+                        # Narrow around pictures using the glyph band, not
+                        # the gap up to a preceding line's baseline.
+                        band_top = y_cursor if first_line_pending else min(
+                            y_cursor, line_bottom + paragraph_ascent
+                        )
+                        line_start, right_edge = _narrow_for_obstacles(
+                            start_x, end_x, band_top, line_bottom, obstacles
+                        )
+                    if right_edge - line_start < _MIN_USABLE_WIDTH:
+                        break
+                    line, remaining = _wrap_one_line(tokens, cx0, line_start, right_edge)
+                    if not first_line_pending:
+                        break
+                    # A heading can mix larger capitals with smaller text.
+                    # Adjust for runs actually on this line, then recheck
+                    # repel around the taller band before consuming tokens.
+                    line_ascent = max(
+                        (_ascent_pt(tok.style) for tok in line if tok.kind == "word"),
+                        default=paragraph_ascent,
                     )
+                    if line_ascent <= drop:
+                        break
+                    drop = line_ascent
+
+                if line_bottom < lowest_baseline:
+                    if not advance_container():
+                        self.log.best_effort(
+                            "story",
+                            "text overflowed the available frame(s) and was clipped",
+                            location=f"dictionary entry {dictionary_index}",
+                        )
+                        return assignments
+                    continue
                 if right_edge - line_start < _MIN_USABLE_WIDTH:
-                    # An obstacle leaves no usable room on this Y-band;
-                    # skip past it rather than place a near-empty line.
+                    # No usable room on this band. Try again below it.
                     y_cursor -= drop
                     first_line_pending = False
                     continue
 
-                line, tokens = _wrap_one_line(tokens, cx0, line_start, right_edge)
+                tokens = remaining
                 placed_any_line = True
                 y_cursor -= drop
                 first_line_pending = False

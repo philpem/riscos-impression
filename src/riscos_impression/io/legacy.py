@@ -350,9 +350,11 @@ def _build_directory_content_resolver(
     unused = dict(file_signatures)
     for index, signature in enumerate(signatures):
         elements = signature["elements"]
-        if signature["length"] == 0 and len(elements) == 1 and elements[0][0] == "new file":
-            # A lone zero-length file marker can have no chapter directory.
-            # It still occupies a content-table index used by later frames.
+        if signature["length"] == 0 and all(
+            kind in ("new file", "placeholder") for kind, *_ in elements
+        ):
+            # Empty mappings can have no chapter directory. Their markers
+            # still occupy content-table indices used by later frames.
             content_list.append((None, signature))
             continue
         match = None
@@ -417,7 +419,7 @@ def _build_directory_content_resolver(
     address = header.content
     for file_signature, signature in content_list:
         if file_signature is None:
-            content_offsets.append(address)
+            content_offsets.extend([address] * len(signature["elements"]))
             continue
         directory = file_signature.directory
         for element in signature["elements"]:

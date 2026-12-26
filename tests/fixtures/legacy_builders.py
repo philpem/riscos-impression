@@ -110,6 +110,7 @@ def build_legacy_document(
     *,
     version: int = 22,
     story_text: str = "Hello from a legacy Impression document.",
+    empty_mapping_entry: bool = False,
 ) -> tuple[bytes, dict[str, bytes]]:
     """Return ``(docdata_bytes, {relative_path: bytes})`` for a tiny
     directory-mode legacy document with one chapter, one page and one
@@ -154,6 +155,9 @@ def build_legacy_document(
             struct.pack("<10I", 0x200003, 0, len(text_file), *([0] * 7))
             + struct.pack("<10I", 0x200202, chunk_id, *([0] * 8))
         )
+    if empty_mapping_entry:
+        stride = 0x20 if version == 14 else 0x28
+        mapping = struct.pack("<I", 0x2203) + bytes(stride - 4) + mapping
     mapping_offset = style_end
     content_table = mapping_offset + len(mapping)
     master_pages = content_table
@@ -161,8 +165,10 @@ def build_legacy_document(
 
     # Legacy frames reuse the same common body layout as later documents;
     # the field at +24 is a content-table index rather than a dictionary
-    # index, and points at the identity element (index 1) below.
-    frame_body = bytearray(build_frame_common_body(dictionary_index=1))
+    # index, and points at the identity element after the file markers.
+    frame_body = bytearray(
+        build_frame_common_body(dictionary_index=1 + empty_mapping_entry)
+    )
     page_body = bytearray(28)
     struct.pack_into("<iiii", page_body, 4, 0, -1000, 1000, 0)
     struct.pack_into("<I", page_body, 20, 0)
@@ -205,13 +211,16 @@ def write_legacy_document(
     *,
     version: int = 22,
     story_text: str = "Hello from a legacy Impression document.",
+    empty_mapping_entry: bool = False,
     suffixed_names: bool = False,
 ):
     from pathlib import Path
 
     root = Path(root)
     root.mkdir(parents=True, exist_ok=True)
-    docdata, files = build_legacy_document(version=version, story_text=story_text)
+    docdata, files = build_legacy_document(
+        version=version, story_text=story_text, empty_mapping_entry=empty_mapping_entry
+    )
     if suffixed_names:
         (root / "!DOCDATA,D87").write_bytes(docdata)
         chapter = root / "CHAPTER1"

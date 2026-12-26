@@ -49,6 +49,27 @@ def test_legacy_document_loads_story_text(tmp_path, version):
     assert any("Legacy Impression body text." in text for text in paragraphs)
 
 
+def test_legacy_empty_mapping_entry_preserves_content_indices(tmp_path):
+    from riscos_impression.io.legacy import _build_directory_content_resolver
+    from riscos_impression.io.source import DocumentSource
+    from riscos_impression.model.legacy import parse_legacy_header
+
+    root = write_legacy_document(tmp_path / "LegacyDoc", empty_mapping_entry=True)
+    # A real master directory means the synthetic empty master signature
+    # cannot satisfy the extra mapping entry.
+    (root / "MasterChap").mkdir()
+    (root / "MasterChap" / "Text").write_bytes(struct.pack("<II4s", 12, 42, b"test"))
+
+    source = DocumentSource.open(root)
+    header = parse_legacy_header(source.docdata)
+    resolver = _build_directory_content_resolver(source, source.docdata, header)
+
+    assert resolver.content_offsets[:3] == [header.content] * 3
+    assert len(resolver.content_offsets) == 4
+    assert resolver.read_content(2, 0) == (root / "Chapter1" / "Text").read_bytes()[8:]
+    assert load_document(root).dictionary
+
+
 def test_legacy_document_loads_from_riscos_suffixed_extraction_tree(tmp_path):
     root = write_legacy_document(
         tmp_path / "LegacyDoc",

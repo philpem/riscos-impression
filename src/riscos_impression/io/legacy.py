@@ -346,9 +346,15 @@ def _build_directory_content_resolver(
             stories={},
         )
 
-    content_list: list[tuple[_FileSignature, dict]] = []
+    content_list: list[tuple[Optional[_FileSignature], dict]] = []
     unused = dict(file_signatures)
     for index, signature in enumerate(signatures):
+        elements = signature["elements"]
+        if signature["length"] == 0 and len(elements) == 1 and elements[0][0] == "new file":
+            # A lone zero-length file marker can have no chapter directory.
+            # It still occupies a content-table index used by later frames.
+            content_list.append((None, signature))
+            continue
         match = None
         # Prefer exact length matches among as-yet-unused directories.  A
         # second pass ignores the (occasionally stale in v14) length word
@@ -410,6 +416,9 @@ def _build_directory_content_resolver(
     # with offsets into the header file itself.
     address = header.content
     for file_signature, signature in content_list:
+        if file_signature is None:
+            content_offsets.append(address)
+            continue
         directory = file_signature.directory
         for element in signature["elements"]:
             # Every table element gets an offset entry, including zero-length

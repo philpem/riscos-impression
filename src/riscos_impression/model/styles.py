@@ -24,6 +24,7 @@ from dataclasses import dataclass, field, replace
 from typing import Optional
 
 from riscos_impression import binary
+from riscos_impression.log import ConversionLog
 from riscos_impression.model.colours import Colour, decode_colour_word
 
 STYLESTR_HEADER_SIZE = 56
@@ -470,7 +471,12 @@ def _normalise_legacy_styles(styles: list[Style], version: int) -> list[Style]:
 
 
 def parse_style_table(
-    data: bytes, stylebase: int, *, version: int = 28
+    data: bytes,
+    stylebase: int,
+    *,
+    version: int = 28,
+    end: Optional[int] = None,
+    log: Optional[ConversionLog] = None,
 ) -> list[Style]:
     """Decode the style table: a 255-entry array of 4-byte offsets
     (relative to stylebase) at stylebase, each either zero (slot unused)
@@ -484,18 +490,32 @@ def parse_style_table(
         first_offset = binary.u32(data, stylebase)
         if first_offset >= 8 and first_offset % 4 == 0:
             slot_count = min(STYLE_TABLE_SLOTS, first_offset // 4 - 1)
+    if end is not None and not stylebase + slot_count * 4 <= end <= len(data):
+        end = None
     styles = []
+    invalid_slots = []
     for slot in range(slot_count):
         entry_offset = binary.u32(data, stylebase + slot * 4)
         if entry_offset == 0:
             continue
+        offset = stylebase + entry_offset
+        if end is not None and not (
+            slot_count * 4 <= entry_offset and offset + STYLESTR_HEADER_SIZE <= end
+        ):
+            invalid_slots.append(slot)
+            continue
         styles.append(
             _decode_style_body(
                 data,
-                stylebase + entry_offset,
+                offset,
                 index=slot,
                 is_body_text=(slot == 0),
                 version=version,
             )
+        )
+    if invalid_slots and log is not None:
+        log.best_effort(
+            "style",
+            f"ignored {len(invalid_slots)} style slot(s) pointing outside the style records",
         )
     return _normalise_legacy_styles(styles, version)

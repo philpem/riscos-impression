@@ -49,6 +49,61 @@ def test_legacy_document_loads_story_text(tmp_path, version):
     assert any("Legacy Impression body text." in text for text in paragraphs)
 
 
+@pytest.mark.parametrize("candidate_count", [1, 2])
+def test_short_legacy_picture_requires_unambiguous_chapter(tmp_path, candidate_count):
+    from riscos_impression.io.legacy import _build_directory_content_resolver
+    from riscos_impression.io.source import DocumentSource
+    from riscos_impression.log import ConversionLog
+    from riscos_impression.model.document import ImpressionFormatError
+    from riscos_impression.model.legacy import LegacyHeader
+
+    picture = b"Draw" + bytes(36)
+    text = b"legacy text!"
+    chapter_text = struct.pack("<II", 8 + len(text), 42) + text
+    for index in range(candidate_count):
+        chapter = tmp_path / f"Chapter{index + 1}"
+        chapter.mkdir()
+        (chapter / "Story1").write_bytes(picture)
+        (chapter / "Text").write_bytes(chapter_text)
+    mapping = (
+        struct.pack("<10I", 3, 0, len(chapter_text), *([0] * 7))
+        + struct.pack("<10I", 1, 1, 96, *([0] * 7))
+        + struct.pack("<10I", 2, 42, *([0] * 8))
+    )
+    header = LegacyHeader(
+        version=22,
+        stylebase=0,
+        borders=0,
+        mapping=0,
+        content_table=len(mapping),
+        master_pages=0,
+        end_master_pages=0,
+        chapter_pages=0,
+        end_chapter_pages=0,
+        content=len(mapping),
+        oldname="",
+    )
+    source = DocumentSource(tmp_path, True, mapping)
+    log = ConversionLog()
+
+    if candidate_count == 2:
+        with pytest.raises(ImpressionFormatError, match="does not match any chapter"):
+            _build_directory_content_resolver(source, mapping, header, log=log)
+        return
+    resolver = _build_directory_content_resolver(source, mapping, header, log=log)
+
+    assert resolver.content_offsets == [
+        header.content,
+        header.content,
+        header.content + 96,
+        header.content + 96 + len(text),
+    ]
+    assert resolver.read_content(1, 0) == picture
+    assert resolver.read_content(2, 0) == text
+    entry, = log.entries
+    assert "40 of 96 bytes" in entry.message
+
+
 def test_legacy_document_loads_from_riscos_suffixed_extraction_tree(tmp_path):
     root = write_legacy_document(
         tmp_path / "LegacyDoc",

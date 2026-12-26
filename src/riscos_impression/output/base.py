@@ -99,6 +99,9 @@ class Converter:
     ):
         self.document = document
         self.log = log if log is not None else ConversionLog()
+        load_log = getattr(document, "load_log", None)
+        if load_log is not None:
+            self.log.entries.extend(load_log.entries)
         self.strict = strict
 
     @contextmanager

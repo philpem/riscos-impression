@@ -25,6 +25,7 @@ from riscos_impression.io.source import (
     strip_riscos_suffix,
     text_chunk_length,
 )
+from riscos_impression.log import ConversionLog
 from riscos_impression.model.dictionary import DictionaryEntry, DictionaryEntryType
 from riscos_impression.model.document import (
     FileHeader,
@@ -125,7 +126,7 @@ class LegacyContentResolver:
                     return b""
                 file_offset = content_range.start_within + (address - start)
                 data = self._read_file(content_range.path)
-                return data[file_offset : file_offset + amount]
+                return data[file_offset : min(file_offset + amount, content_range.end_within)]
         return b""
 
 
@@ -290,6 +291,7 @@ def _signature_matches(
     *,
     require_length: bool = True,
     allow_missing_stories: bool = False,
+    allow_short_pictures: bool = False,
 ) -> bool:
     """Return True if a mapping signature describes *file_signature*.
 
@@ -301,6 +303,8 @@ def _signature_matches(
     retry with *require_length=False* as a fallback.  Likewise a real disc
     image may be missing an orphan StoryN file; *allow_missing_stories*
     ignores absent story files after the stricter passes have failed.
+    A shorter picture file can be accepted when the chapter's text still
+    identifies it unambiguously.
     """
     if require_length and file_signature.length != signature["length"]:
         return False
@@ -318,13 +322,15 @@ def _signature_matches(
                 if allow_missing_stories:
                     continue
                 return False
-            if file_signature.stories[number] != length:
+            actual = file_signature.stories[number]
+            if actual != length and not (allow_short_pictures and 0 < actual < length):
                 return False
     return identity_index == len(file_signature.identities)
 
 
 def _build_directory_content_resolver(
-    source: DocumentSource, data: bytes, header: LegacyHeader
+    source: DocumentSource, data: bytes, header: LegacyHeader,
+    *, log: Optional[ConversionLog] = None,
 ) -> LegacyContentResolver:
     """Match chapter directories to mapping signatures and build the virtual
     content address map used by frames."""
@@ -397,6 +403,15 @@ def _build_directory_content_resolver(
                     match = candidates[0]
                     break
         if match is None:
+            candidates = [
+                (directory, file_signature)
+                for directory, file_signature in unused.items()
+                if file_signature.identities
+                and _signature_matches(signature, file_signature, allow_short_pictures=True)
+            ]
+            if len(candidates) == 1:
+                match = candidates[0]
+        if match is None:
             raise ImpressionFormatError(
                 f"legacy document mapping entry {index} does not match any "
                 "chapter directory"
@@ -427,8 +442,15 @@ def _build_directory_content_resolver(
                     # simply have no content.
                     ranges[(address, address + length)] = None
                 else:
+                    available = file_signature.stories[number]
+                    if available < length and log is not None:
+                        log.best_effort(
+                            "picture",
+                            f"picture has {available} of {length} bytes declared in the mapping",
+                            f"{directory.name}/Story{number}",
+                        )
                     ranges[(address, address + length)] = _ContentRange(
-                        story_path, 0, length
+                        story_path, 0, available
                     )
                 address += length
             elif kind == "identity":
@@ -614,8 +636,9 @@ def load_legacy_document(
     header = parse_legacy_header(data)
     styles = parse_style_table(data, header.stylebase, version=header.version)
 
+    load_log = ConversionLog()
     if source.directory_mode:
-        resolver = _build_directory_content_resolver(source, data, header)
+        resolver = _build_directory_content_resolver(source, data, header, log=load_log)
     else:
         resolver = _build_single_file_content_resolver(data, header)
 
@@ -733,6 +756,7 @@ def load_legacy_document(
         master_dictionary=[],
         master_pages=master_page_groups,
         chapters=chapters,
+        load_log=load_log,
         legacy_stories=store.stories,
         legacy_story_bytes=store.story_bytes,
         legacy_pictures=store.pictures,

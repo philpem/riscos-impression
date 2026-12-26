@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, ClassVar, Optional
 
 from riscos_impression import binary
+from riscos_impression.log import ConversionLog
 from riscos_impression.model.colours import Colour, decode_colour_word
 from riscos_impression.model.dictionary import (
     MASTER_CHAPTER_DIRECTORY,
@@ -142,6 +143,7 @@ class ImpressionDocument:
         master_dictionary: list[int],
         master_pages: list[PageGroup],
         chapters: list[Chapter],
+        load_log: Optional[ConversionLog] = None,
     ):
         self.source = source
         self.header = header
@@ -152,6 +154,7 @@ class ImpressionDocument:
         self.master_dictionary = master_dictionary
         self.master_pages = master_pages
         self.chapters = chapters
+        self.load_log = load_log if load_log is not None else ConversionLog()
 
     def resolve_colour_word(self, word: int) -> Optional[Colour]:
         return decode_colour_word(word, self.colours)

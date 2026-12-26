@@ -9,6 +9,7 @@ from pathlib import Path
 
 from riscos_impression.io.legacy import is_legacy_document, load_legacy_document
 from riscos_impression.io.source import DocumentSource
+from riscos_impression.log import ConversionLog
 from riscos_impression.model.colours import parse_colour_table
 from riscos_impression.model.dictionary import parse_dictionary, parse_master_dictionary
 from riscos_impression.model.document import FileHeader, ImpressionDocument
@@ -28,7 +29,9 @@ def load_document(path: str | Path) -> ImpressionDocument:
     header = FileHeader.from_bytes(data)
 
     colours = parse_colour_table(data, header.colour1, header.tints)
-    styles = parse_style_table(data, header.stylebase)
+    load_log = ConversionLog()
+    # Numbering immediately follows the style records in the modern layout.
+    styles = parse_style_table(data, header.stylebase, end=header.numbers, log=load_log)
     numbering = parse_numbering_table(data, header.numbers, header.numbers_end)
     dictionary = parse_dictionary(data, header.dict1, header.mdict1)
     master_dictionary = parse_master_dictionary(data, header.mdict1, len(dictionary))
@@ -49,4 +52,5 @@ def load_document(path: str | Path) -> ImpressionDocument:
         master_dictionary=master_dictionary,
         master_pages=master_pages,
         chapters=chapters,
+        load_log=load_log,
     )
